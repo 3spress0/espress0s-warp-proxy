@@ -4,11 +4,12 @@ import concurrent.futures
 import queue
 import sys
 from datetime import datetime
+from pathlib import Path
 import threading
 import tkinter as tk
 from tkinter import ttk, messagebox
 
-from banner import banner, print_banner
+from banner import print_banner
 from config import load
 from launcher import launch
 from proxy import LocalProxy
@@ -198,6 +199,17 @@ MUTED = "#9eb3ac"
 AMBER = "#eabf79"
 
 root = tk.Tk()
+base_dir = Path(__file__).resolve().parent
+root.tk.call("source", str(base_dir / "vendor" / "azure" / "azure.tcl"))
+root.tk.call("set_theme", "dark")
+ttk.Style(root).configure("Accent.TButton", foreground="#09231a")
+icon_image = tk.PhotoImage(file=str(base_dir / "assets" / "icon.png"))
+root.iconphoto(True, icon_image)
+if sys.platform == "win32":
+    try:
+        root.iconbitmap(default=str(base_dir / "assets" / "icon.ico"))
+    except tk.TclError as error:
+        log("Could not set Windows icon: " + str(error))
 root.title("Espress0's WARP Proxy")
 root.geometry("980x820")
 root.minsize(780, 700)
@@ -211,12 +223,8 @@ def label(parent, text="", size=10, color=TEXT, bg=CARD, bold=False, **kwargs):
     return tk.Label(parent, text=text, bg=bg, fg=color, font=("Segoe UI", size, weight), **kwargs)
 
 def button(parent, text, command, primary=False):
-    bg = GREEN if primary else "#253a37"
-    fg = "#09231a" if primary else TEXT
-    return tk.Button(parent, text=text, command=command, bg=bg, fg=fg,
-                     activebackground="#a0f0cb" if primary else "#35504a", activeforeground=fg,
-                     relief="flat", borderwidth=0, padx=16, pady=8,
-                     font=("Segoe UI", 9, "bold"), cursor="hand2")
+    style = "Accent.TButton" if primary else "TButton"
+    return ttk.Button(parent, text=text, command=command, style=style, cursor="hand2")
 
 def card(parent):
     return tk.Frame(parent, bg=CARD, highlightbackground=BORDER, highlightthickness=1, padx=18, pady=15)
@@ -233,13 +241,8 @@ label(heading, "E W P   /   LOCAL CONNECTION", 9, GREEN, BG, True).pack(anchor="
 label(heading, "WARP Proxy", 25, TEXT, BG, True).pack(anchor="w", pady=(3, 1))
 label(heading, "A small local gateway for your applications.", 10, MUTED, BG).pack(anchor="w")
 
-banner_text = tk.Text(header, height=10, width=41, font=("Consolas", 6),
-                      background=BG, foreground=GREEN, borderwidth=0,
-                      highlightthickness=0, wrap="none", takefocus=0)
-for line in banner[1:11]:
-    banner_text.insert("end", line + "\n")
-banner_text.config(state="disabled")
-banner_text.pack(side="right", padx=(10, 0))
+header_icon = icon_image.subsample(3, 3)
+tk.Label(header, image=header_icon, bg=BG, borderwidth=0).pack(side="right", padx=(10, 0))
 
 #connection cards
 cards = tk.Frame(frame, bg=BG)
@@ -266,8 +269,7 @@ proxy_label.pack(anchor="w", pady=(8, 0))
 port_row = tk.Frame(proxy_card, bg=CARD)
 port_row.pack(anchor="w", pady=(5, 11))
 label(port_row, "127.0.0.1 :", 10, MUTED).pack(side="left")
-port_entry = tk.Entry(port_row, width=7, bg="#0b1716", fg=TEXT, insertbackground=TEXT,
-                      relief="flat", font=("Consolas", 11), highlightthickness=1, highlightbackground=BORDER)
+port_entry = ttk.Entry(port_row, width=7, font=("Consolas", 11))
 port_entry.insert(0, str(config["port"]))
 port_entry.pack(side="left", padx=(8, 0), ipady=3)
 proxy_actions = tk.Frame(proxy_card, bg=CARD)
@@ -284,8 +286,7 @@ label(launch_heading, "03   /   APPLICATION LAUNCHER", 9, MUTED, CARD, True).pac
 label(launch_heading, "Proxy environment variables only", 9, MUTED).pack(side="right")
 launch_row = tk.Frame(launch_card, bg=CARD)
 launch_row.pack(fill="x", pady=(10, 0))
-command_entry = tk.Entry(launch_row, bg="#0b1716", fg=TEXT, insertbackground=TEXT,
-                         relief="flat", font=("Consolas", 10), highlightthickness=1, highlightbackground=BORDER)
+command_entry = ttk.Entry(launch_row, font=("Consolas", 10))
 command_entry.insert(0, config["command"])
 command_entry.pack(side="left", fill="x", expand=True, ipady=9)
 button(launch_row, "Launch app  →", launch_button, True).pack(side="left", padx=(8, 0))
@@ -298,7 +299,7 @@ label(log_head, "DIAGNOSTICS", 10, TEXT, BG, True).pack(side="left")
 label(log_head, "Also printed to your terminal", 9, MUTED, BG).pack(side="right")
 log_box = tk.Frame(frame, bg=CARD, highlightbackground=BORDER, highlightthickness=1)
 log_box.pack(fill="both", expand=True)
-scrollbar = tk.Scrollbar(log_box)
+scrollbar = ttk.Scrollbar(log_box)
 scrollbar.pack(side="right", fill="y")
 output = tk.Text(log_box, height=6, state="disabled", wrap="word", bg="#101b1a", fg="#b7cdc3",
                  insertbackground=TEXT, relief="flat", padx=12, pady=10,

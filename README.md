@@ -27,7 +27,7 @@ Use another Python version (`py -3.13`, for example) if necessary. Optionally co
 
 ## Usage
 
-The supplied block banner is shown in the window and printed when launched from a terminal. Terminal colours use a simplified green palette; `NO_COLOR` disables ANSI colour, and redirected output is plain text.
+The supplied block banner is used for the application icon and printed when launched from a terminal. Terminal colours use a simplified green palette; `NO_COLOR` disables ANSI colour, and redirected output is plain text.
 
 
 1. Start the official WARP client/service, complete setup, and run this launcher. The diagnostics show the discovered executable, its help output, and commands it advertises.
@@ -38,7 +38,7 @@ The supplied block banner is shown in the window and printed when launched from 
 
 Diagnostics also print to the terminal with timestamps when launched with `py` or `python`. A `pythonw` launch has no terminal output. Logs may contain CLI output and error details; review them before sharing.
 
-The dashboard takes visual inspiration from [this dark VPN interface](https://www.bypeople.com/vpn-graphic-ui/) and [Microsoft’s Fluent colour guidance](https://learn.microsoft.com/en-us/windows/apps/design/signature-experiences/color).
+The interface uses [Azure ttk theme](https://github.com/rdbende/Azure-ttk-theme) by rdbende (MIT license, bundled in `vendor/azure`); its dark accent assets were recoloured green. The dashboard takes visual inspiration from [this dark VPN interface](https://www.bypeople.com/vpn-graphic-ui/) and [Microsoft’s Fluent colour guidance](https://learn.microsoft.com/en-us/windows/apps/design/signature-experiences/color).
 
 ## CLI compatibility and troubleshooting
 

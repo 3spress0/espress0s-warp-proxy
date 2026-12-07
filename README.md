@@ -1,6 +1,6 @@
 # Espress0's WARP Proxy
 
-AI-assisted code and documentation, restyled using the supplied E-VDV-HU style guideline.
+AI-assisted code and documentation.
 
 A small Python/Tkinter desktop launcher for an **existing** Cloudflare WARP installation. WARP creates the tunnel; the proxy uses normal Windows networking. HTTP is forwarded, and HTTPS is carried through CONNECT without TLS interception. The program does not set a system proxy, change firewall rules, store credentials, or install WARP.
 

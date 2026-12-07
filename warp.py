@@ -5,9 +5,9 @@ import subprocess
 from pathlib import Path
 
 
-def parse_status(text: str) -> str:
+def parse_status(text):
     # Only accept an explicit status field, not unrelated occurrences of 'connected'.
-    match = re.search(r'^\s*status\s*:\s*([^\r\n]+)', text, re.I | re.M)
+    match = re.search(r"^[ \t]*status(?:[ \t]+update)?[ \t]*:[ \t]*([^\r\n]+)", text, re.I | re.M)
     if not match:
         return "unknown"
     value = match.group(1).strip().lower()

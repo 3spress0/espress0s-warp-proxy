@@ -347,6 +347,7 @@ def update_controls():
     warp_button.configure(state="disabled" if current_status in ("connecting", "disconnecting") or warp_command_busy else "normal")
     proxy_button.configure(state="normal" if running or connected else "disabled")
     launch_btn.configure(state="normal" if running and connected else "disabled")
+    menu.entryconfigure("Launch application…", state="normal" if running and connected else "disabled")
     menu.entryconfigure("Copy proxy URL", state="normal" if running else "disabled")
     menu.entryconfigure("Copy PowerShell env", state="normal" if running else "disabled")
     port_entry.configure(state="disabled" if running else "normal")
@@ -407,7 +408,7 @@ def update_ui():
         hours, minutes = divmod(minutes, 60)
         stats_text.set(f"{active_connections} active  ·  Uptime {hours:02}:{minutes:02}:{seconds:02}")
     else:
-        stats_text.set("0 active  ·  Uptime —")
+        stats_text.set("")
     root.after(100, update_ui)
 
 def close_app():
@@ -461,12 +462,12 @@ if sys.platform == "win32":
     except tk.TclError as error:
         log("Could not set Windows icon: " + str(error))
 root.title("Espress0's WARP Proxy")
-root.geometry("460x660")
-root.minsize(390, 550)
+root.geometry("400x660")
+root.minsize(380, 580)
 root.configure(bg=BG)
 status_text = tk.StringVar(value="●  CHECKING")
 warp_command_busy = False
-stats_text = tk.StringVar(value="0 active  ·  Uptime —")
+stats_text = tk.StringVar(value="")
 toast_text = tk.StringVar(value="")
 log_filter = tk.StringVar(value="all")
 autoscroll = tk.BooleanVar(value=True)
@@ -519,6 +520,11 @@ def open_window(win):
     win.focus_set()
 
 
+def show_launcher():
+    open_window(launch_win)
+    command_entry.focus_set()
+
+
 def show_ip_details():
     open_window(ip_win)
 
@@ -550,6 +556,8 @@ label(header, "E W P", 10, MUTED, BG, True).pack(side="left")
 menu_button = button(header, "⋮", lambda: menu.tk_popup(menu_button.winfo_rootx(), menu_button.winfo_rooty() + menu_button.winfo_height()), width=36)
 menu_button.pack(side="right")
 menu = tk.Menu(root, tearoff=0, bg=CARD, fg=TEXT, activebackground=BORDER, activeforeground=TEXT)
+menu.add_command(label="Launch application…", command=show_launcher)
+menu.add_separator()
 menu.add_command(label="WARP IP details", command=show_ip_details)
 menu.add_command(label="Port settings", command=show_port_settings)
 menu.add_command(label="Diagnostics", command=show_diagnostics)
@@ -560,11 +568,11 @@ menu.add_separator()
 menu.add_command(label="About & limits", command=show_about)
 menu.add_command(label="Quit", command=close_app)
 
-frame = ctk.CTkScrollableFrame(root, fg_color=BG, scrollbar_button_color=BORDER)
-frame.pack(fill="both", expand=True, padx=8)
+frame = tk.Frame(root, bg=BG, padx=16)
+frame.pack(fill="both", expand=True)
 center = tk.Frame(frame, bg=BG)
-center.pack(fill="x", pady=(6, 10))
-header_icon = icon_image.subsample(4, 4)
+center.pack(fill="x", expand=True)
+header_icon = icon_image.subsample(2, 2)
 tk.Label(center, image=header_icon, bg=BG, borderwidth=0).pack()
 label(center, "WARP Proxy", 21, TEXT, BG, True).pack(pady=(5, 8))
 warp_button = ctk.CTkSwitch(center, text="", variable=warp_switch, command=warp_toggle,
@@ -573,7 +581,8 @@ warp_button = ctk.CTkSwitch(center, text="", variable=warp_switch, command=warp_
 warp_button.pack(pady=(0, 6))
 status_label = label(center, size=12, color=AMBER, bg=BG, bold=True, textvariable=status_text)
 status_label.pack()
-label(center, "Managed through the WARP CLI", 9, MUTED, BG).pack(pady=(3, 0))
+label(center, size=9, color=MUTED, bg=BG, textvariable=proxy_text).pack(pady=(3, 0))
+label(center, size=9, color=MUTED, bg=BG, textvariable=stats_text).pack(pady=(2, 0))
 
 #IP details and port settings are created once so updates continue while hidden
 ip_win = tk.Toplevel(root)
@@ -618,8 +627,9 @@ label(port_win, size=9, color="#f07178", bg=BG, textvariable=port_error).pack()
 button(port_win, "Save", save_port, True).pack(pady=8)
 
 #proxy switch and copy actions
+label(frame, "Status ≠ route verification · Not a kill switch", 8, AMBER, BG).pack(side="bottom", pady=(0, 8))
 proxy_card = card(frame)
-proxy_card.pack(fill="x", padx=7, pady=(0, 9))
+proxy_card.pack(fill="x", padx=5, pady=(0, 10), side="bottom")
 proxy_inner = tk.Frame(proxy_card, bg=CARD)
 proxy_inner.pack(fill="x", padx=15, pady=12)
 proxy_head = tk.Frame(proxy_inner, bg=CARD)
@@ -634,24 +644,27 @@ proxy_button = ctk.CTkSwitch(proxy_head, text="", variable=proxy_switch, command
                              progress_color=GREEN, fg_color="#33423e", button_color="#ffffff")
 proxy_button.pack(side="right")
 
-#the launcher stays visible, not hidden in the menu
-launch_card = card(frame)
-launch_card.pack(fill="x", padx=7, pady=(0, 8))
-launch_inner = tk.Frame(launch_card, bg=CARD)
-launch_inner.pack(fill="x", padx=15, pady=12)
-label(launch_inner, "Launch application", 12, TEXT, CARD, True).pack(anchor="w")
-label(launch_inner, "Apps may ignore proxy environment variables.", 9, MUTED).pack(anchor="w", pady=(3, 6))
-command_entry = ttk.Combobox(launch_inner, font=("Consolas", 10), values=[])
+#launcher is kept in the menu, with the same per-process environment handling
+launch_win = tk.Toplevel(root)
+launch_win.title("Launch application")
+launch_win.geometry("560x210")
+launch_win.minsize(480, 200)
+launch_win.configure(bg=BG)
+launch_win.withdraw()
+launch_win.protocol("WM_DELETE_WINDOW", launch_win.withdraw)
+launch_inner = tk.Frame(launch_win, bg=BG, padx=20, pady=18)
+launch_inner.pack(fill="both", expand=True)
+label(launch_inner, "Launch an app through the proxy", 13, TEXT, BG, True).pack(anchor="w")
+label(launch_inner, "Sets proxy variables for this process only. Apps may ignore them.", 9, MUTED, BG, wraplength=510, justify="left").pack(anchor="w", pady=(4, 10))
+launch_row = tk.Frame(launch_inner, bg=BG)
+launch_row.pack(fill="x")
+command_entry = ttk.Combobox(launch_row, font=("Consolas", 10), values=[])
 command_entry.set(config["command"])
-command_entry.pack(fill="x", ipady=4)
+command_entry.pack(side="left", fill="x", expand=True, ipady=5)
 command_entry.bind("<Return>", launch_button)
-launch_actions = tk.Frame(launch_inner, bg=CARD)
-launch_actions.pack(fill="x", pady=(8, 0))
-button(launch_actions, "Browse…", browse_button).pack(side="left")
-launch_btn = button(launch_actions, "Launch →", launch_button, True)
-launch_btn.pack(side="right")
-label(frame, size=9, color=GREEN, bg=BG, textvariable=toast_text).pack(pady=(0, 2))
-label(frame, "WARP status ≠ route verification · Not a kill switch", 9, AMBER, BG, wraplength=390).pack(pady=(4, 12))
+button(launch_row, "Browse…", browse_button).pack(side="left", padx=(7, 0))
+launch_btn = button(launch_inner, "Launch →", launch_button, True)
+launch_btn.pack(anchor="e", pady=(10, 0))
 
 #diagnostics remain available without covering the main controls
 diag_win = tk.Toplevel(root)

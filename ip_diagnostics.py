@@ -2,20 +2,34 @@
 import base64
 import http.client
 import ipaddress
+import html
 import json
 import os
+import re
 import socket
 import ssl
 import struct
 import subprocess
 import sys
-
-
+ 
+ 
 #Windows uses different byte order for these two Winsock options.
 IP_UNICAST_IF = 31
 IPV6_UNICAST_IF = 31
-
-
+ 
+ 
+def clean_error(text):
+    #PowerShell reports errors as CLIXML when run non-interactively; pull out the readable message
+    text = text or ""
+    if "#< CLIXML" in text:
+        messages = re.findall(r'<S S="Error">(.*?)</S>', text, re.S)
+        if messages:
+            first = html.unescape(messages[0]).replace("_x000D__x000A_", "\n").replace("_x000D_", "").replace("_x000A_", "\n")
+            return first.strip()
+        return "PowerShell returned an unreadable error"
+    return text.strip()[:600]
+ 
+ 
 def powershell(script):
     if sys.platform != "win32":
         raise RuntimeError("WARP adapter diagnostics require Windows")
@@ -23,6 +37,7 @@ def powershell(script):
     if not systemroot:
         raise RuntimeError("SystemRoot is not set; cannot locate Windows PowerShell")
     exe = os.path.join(systemroot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+    script = "$ProgressPreference = 'SilentlyContinue'\n" + script #no progress records in stderr
     encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
     try:
         result = subprocess.run([exe, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
@@ -31,18 +46,21 @@ def powershell(script):
     except (OSError, subprocess.TimeoutExpired) as error:
         raise RuntimeError("PowerShell network query failed: " + str(error)) from error
     if result.returncode:
-        raise RuntimeError("PowerShell network query failed: " + result.stderr.strip())
+        raise RuntimeError(clean_error(result.stderr) or "PowerShell network query failed")
     return result.stdout.strip()
-
-
+ 
+ 
 def warp_adapter():
     # Never guess when more than one adapter matches.
     script = r'''
 $ErrorActionPreference = 'Stop'
-$items = @(Get-NetAdapter -IncludeHidden | Where-Object {
-    $_.Status -eq 'Up' -and ($_.Name -eq 'CloudflareWARP' -or $_.InterfaceDescription -match '^Cloudflare WARP Interface Tunnel')
-})
-if ($items.Count -ne 1) { throw "Expected exactly one active Cloudflare WARP adapter, found $($items.Count)" }
+$all = @(Get-NetAdapter -IncludeHidden)
+$items = @($all | Where-Object { $_.Status -eq 'Up' -and ($_.Name -like '*WARP*' -or $_.InterfaceDescription -like '*WARP*' -or $_.InterfaceDescription -like '*Cloudflare*') })
+if ($items.Count -ne 1) {
+    $seen = (@($all | Where-Object { $_.Name -like '*WARP*' -or $_.InterfaceDescription -like '*WARP*' -or $_.InterfaceDescription -like '*Cloudflare*' } | ForEach-Object { "$($_.Name) [$($_.InterfaceDescription)] $($_.Status)" }) -join '; ')
+    if (-not $seen) { $seen = 'no adapter with WARP or Cloudflare in its name' }
+    throw "Expected exactly one active Cloudflare WARP adapter, found $($items.Count). Windows reports: $seen"
+}
 $a = $items[0]
 $ips = @(Get-NetIPAddress -InterfaceIndex $a.ifIndex -AddressFamily IPv6 -ErrorAction SilentlyContinue |
     Where-Object { $_.AddressState -eq 'Preferred' -and $_.IPAddress -notlike 'fe80:*' } |
@@ -65,8 +83,8 @@ $ips = @(Get-NetIPAddress -InterfaceIndex $a.ifIndex -AddressFamily IPv6 -ErrorA
         return data
     except (ValueError, TypeError) as error:
         raise RuntimeError("Could not parse WARP adapter details: " + str(error)) from error
-
-
+ 
+ 
 def route_is_warp(address, interface_index):
     address = str(ipaddress.ip_address(address)) #not shell input
     script = """
@@ -79,20 +97,20 @@ if ($route.Count -ne 1) { throw 'Cannot identify a single best route' }
         return int(powershell(script)) == interface_index
     except ValueError as error:
         raise RuntimeError("Cannot parse Windows route result") from error
-
-
+ 
+ 
 def ipv6_prefix(address):
     return str(ipaddress.IPv6Network(str(ipaddress.IPv6Address(address)) + "/64", strict=False))
-
-
+ 
+ 
 def compare_addresses(before, after):
     if not before or not after:
         return "Not comparable (missing a successful check)"
     if before == after:
         return "Unchanged"
     return "Changed: " + before + " → " + after
-
-
+ 
+ 
 def fetch_ip(family, interface_index):
     if sys.platform != "win32":
         raise RuntimeError("Interface-bound IP checks require Windows")

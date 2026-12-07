@@ -386,6 +386,55 @@ class Switch(tk.Label):
             self.job = self.after(16, self.step)
         self.draw()
  
+#loading spinner: a ring with a fading tail, rendered with the same edge coverage as the switches
+SPIN_STEPS = 18
+ 
+def spinner_frame(size, step):
+    key = ("spin", size, step)
+    if key not in _shape_cache:
+        bg_rgb, fg_rgb = hex_rgb(BG), hex_rgb(GREEN)
+        centre, radius, half = size / 2, size / 2 - 3.0, 1.6
+        head = step / SPIN_STEPS * 2 * math.pi
+        rows = []
+        for y in range(size):
+            row = []
+            for x in range(size):
+                dx, dy = x + 0.5 - centre, y + 0.5 - centre
+                ring = coverage(abs(math.hypot(dx, dy) - radius) - half)
+                behind = (head - math.atan2(dy, dx)) % (2 * math.pi)
+                tail = max(0.0, 1.0 - behind / (1.7 * math.pi))
+                row.append(to_hex(mix(bg_rgb, fg_rgb, ring * (0.14 + 0.86 * tail))))
+            rows.append(row)
+        _shape_cache[key] = image_from_rows(size, size, rows)
+    return _shape_cache[key]
+ 
+ip_busy_state = False
+spin_step = 0
+spin_job = None
+ 
+def spin_tick():
+    global spin_step, spin_job
+    spin_job = None
+    if not ip_busy_state:
+        ip_spinner.configure(image=spinner_blank)
+        return
+    if ip_win.winfo_viewable(): #no point drawing while the window is hidden
+        ip_spinner.configure(image=spinner_frame(26, spin_step))
+        spin_step = (spin_step + 1) % SPIN_STEPS
+    spin_job = root.after(55, spin_tick)
+ 
+def set_ip_busy(busy):
+    global ip_busy_state
+    ip_busy_state = busy
+    refresh_ip_button.state(["disabled"] if busy else ["!disabled"])
+    refresh_ip_button.config(text="Checking\u2026" if busy else "Check IPs", style="TButton" if busy else "Accent.TButton")
+    if busy:
+        ip_error_text.set("")
+        for var in (ipv4_text, ipv6_text, prefix_text, adapter_text):
+            var.set("Checking\u2026")
+        if spin_job is None:
+            spin_tick()
+ 
 #UI actions (Tk thread)
 def confirm_close_connections(title):
     return not active_connections or messagebox.askyesno(title, "Active proxy connections will be closed. Continue?")
@@ -663,6 +712,7 @@ def update_ui():
                     command_history.insert(0, value)
                     del command_history[10:]
             elif kind == "ips":
+                ip_error_text.set("")
                 ipv4_text.set(value["ipv4"] or "Unavailable")
                 ipv6_text.set(value["ipv6"] or "Unavailable")
                 prefix_text.set(value["prefix"] or "Unavailable")
@@ -676,9 +726,10 @@ def update_ui():
             elif kind == "ip_error":
                 for var in (ipv4_text, ipv6_text, prefix_text, adapter_text):
                     var.set("Unavailable")
-                comparison_text.set("IP check failed; see Diagnostics")
+                comparison_text.set("\u2014")
+                ip_error_text.set(value)
             elif kind == "ip_busy":
-                refresh_ip_button.state(["disabled"] if value else ["!disabled"])
+                set_ip_busy(value)
             elif kind == "toast":
                 toast(value)
             elif kind == "log":
@@ -745,6 +796,7 @@ prefix_text = tk.StringVar(value="Not checked")
 adapter_text = tk.StringVar(value="Not checked")
 checked_text = tk.StringVar(value="Never")
 comparison_text = tk.StringVar(value="No prior connection to compare")
+ip_error_text = tk.StringVar(value="")
  
 frame = tk.Frame(root, bg=BG, padx=20, pady=14)
 frame.pack(fill="both", expand=True)
@@ -886,8 +938,8 @@ def open_window(win):
  
 ip_win = tk.Toplevel(root)
 ip_win.title("WARP IP details")
-ip_win.geometry("560x300")
-ip_win.minsize(440, 280)
+ip_win.geometry("580x340")
+ip_win.minsize(480, 320)
 ip_win.configure(bg=BG)
 ip_win.withdraw()
 ip_win.protocol("WM_DELETE_WINDOW", ip_win.withdraw)
@@ -896,8 +948,11 @@ ip_inner.pack(fill="both", expand=True)
 ip_head = tk.Frame(ip_inner, bg=BG)
 ip_head.pack(fill="x", pady=(0, 12))
 tk.Label(ip_head, text="WARP IP details", bg=BG, fg=TEXT, font=("Segoe UI", 13, "bold")).pack(side="left")
-refresh_ip_button = ttk.Button(ip_head, text="Check IPs", style="Accent.TButton", command=refresh_button)
+refresh_ip_button = ttk.Button(ip_head, text="Check IPs", style="Accent.TButton", command=refresh_button, width=11)
 refresh_ip_button.pack(side="right")
+spinner_blank = tk.PhotoImage(width=26, height=26)
+ip_spinner = tk.Label(ip_head, image=spinner_blank, bg=BG, borderwidth=0)
+ip_spinner.pack(side="right", padx=(0, 12))
 ip_grid = tk.Frame(ip_inner, bg=BG)
 ip_grid.pack(fill="x")
 ip_grid.columnconfigure(1, weight=1)
@@ -907,6 +962,7 @@ for row, (title, variable) in enumerate((("Public IPv4", ipv4_text), ("Public IP
     tk.Label(ip_grid, text=title, bg=BG, fg=MUTED, font=("Segoe UI", 9)).grid(row=row, column=0, sticky="nw", padx=(0, 14), pady=3)
     tk.Label(ip_grid, textvariable=variable, bg=BG, fg=TEXT, font=("Segoe UI", 9), anchor="w", justify="left",
              wraplength=365).grid(row=row, column=1, sticky="ew", pady=3)
+tk.Label(ip_inner, textvariable=ip_error_text, bg=BG, fg=RED, font=("Segoe UI", 9), justify="left", anchor="w", wraplength=500).pack(anchor="w", pady=(10, 0))
 tk.Label(ip_inner, text="IP checks do not prove WARP routing.", bg=BG, fg=AMBER, font=("Segoe UI", 9)).pack(anchor="w", pady=(12, 0))
  
 root.bind("<Control-d>", lambda e: open_diagnostics())

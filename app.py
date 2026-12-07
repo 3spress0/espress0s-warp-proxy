@@ -761,23 +761,87 @@ port_pill.bind("<Button-1>", lambda e: open_port_dialog())
 menu_button = tk.Label(top, text="\u22ee", bg=BG, fg=TEXT, font=("Segoe UI", 16, "bold"), cursor="hand2", padx=8)
 menu_button.grid(row=0, column=2, sticky="e")
  
-menu = tk.Menu(root, tearoff=0, bg=CARD, fg=TEXT, activebackground=BORDER, activeforeground=TEXT,
-               borderwidth=0, relief="flat", font=("Segoe UI", 10))
+#custom popup menu: the native Windows menu can't be themed (white border, square corners)
+MENU_KEY = "#010203" #transparent colour on Windows; harmless near-black elsewhere
+menu_win = None
+menu_click_id = None
+ 
+def close_menu(_event=None):
+    global menu_win, menu_click_id
+    if menu_click_id is not None:
+        root.unbind("<Button-1>", menu_click_id)
+        menu_click_id = None
+    if menu_win is not None:
+        try:
+            menu_win.destroy()
+        except tk.TclError:
+            pass
+        menu_win = None
  
 def show_menu(_event=None):
+    global menu_win, menu_click_id
+    if menu_win is not None:
+        close_menu()
+        return
     running = proxy_port is not None
-    state = "normal" if running else "disabled"
-    menu.delete(0, "end")
-    menu.add_command(label="Launch app\u2026", command=open_launcher, state=state)
-    menu.add_command(label="Copy proxy URL", command=copy_url, state=state)
-    menu.add_command(label="Copy PowerShell env", command=copy_env, state=state)
-    menu.add_separator()
-    menu.add_command(label="WARP IP details", command=lambda: open_window(ip_win))
-    menu.add_command(label="Diagnostics", command=open_diagnostics)
-    menu.add_command(label="About & limits", command=open_about)
-    menu.add_separator()
-    menu.add_command(label="Quit", command=close_app)
-    menu.tk_popup(menu_button.winfo_rootx() - 120, menu_button.winfo_rooty() + menu_button.winfo_height())
+    items = [("Launch app\u2026", open_launcher, running), ("Copy proxy URL", copy_url, running),
+             ("Copy PowerShell env", copy_env, running), None,
+             ("WARP IP details", lambda: open_window(ip_win), True), ("Diagnostics", open_diagnostics, True),
+             ("About & limits", open_about, True), None, ("Quit", close_app, True)]
+    width, row, sep, pad = 224, 34, 11, 8
+    height = pad * 2 + sum(sep if item is None else row for item in items)
+    win = menu_win = tk.Toplevel(root)
+    win.overrideredirect(True)
+    win.configure(bg=MENU_KEY)
+    try:
+        win.attributes("-topmost", True)
+        win.attributes("-transparentcolor", MENU_KEY) #Windows: gives true rounded corners
+    except tk.TclError:
+        pass
+    x = menu_button.winfo_rootx() + menu_button.winfo_width() - width
+    y = menu_button.winfo_rooty() + menu_button.winfo_height() + 4
+    win.geometry(f"{width}x{height}+{max(0, x)}+{y}")
+    canvas = tk.Canvas(win, width=width, height=height, bg=MENU_KEY, highlightthickness=0, borderwidth=0)
+    canvas.pack()
+    canvas.create_image(0, 0, image=rounded_image(width, height, 14, CARD, MENU_KEY, BORDER), anchor="nw")
+    hover_image = rounded_image(width - 16, row - 4, 9, "#243532", CARD)
+    hover = canvas.create_image(8, 0, image=hover_image, anchor="nw", state="hidden")
+    rows, top_y = [], pad
+    for item in items:
+        if item is None:
+            canvas.create_line(18, top_y + sep // 2, width - 18, top_y + sep // 2, fill=BORDER)
+            top_y += sep
+            continue
+        label_text, command, enabled = item
+        canvas.create_text(22, top_y + row // 2, text=label_text, anchor="w", font=("Segoe UI", 10),
+                           fill=TEXT if enabled else FAINT)
+        rows.append((top_y, top_y + row, command, enabled))
+        top_y += row
+ 
+    def row_at(event):
+        return next((r for r in rows if r[0] <= event.y < r[1]), None)
+ 
+    def motion(event):
+        hit = row_at(event)
+        if hit and hit[3]:
+            canvas.coords(hover, 8, hit[0] + 2)
+            canvas.itemconfigure(hover, state="normal")
+        else:
+            canvas.itemconfigure(hover, state="hidden")
+ 
+    def click(event):
+        hit = row_at(event)
+        if hit and hit[3]:
+            close_menu()
+            root.after(10, hit[2])
+ 
+    canvas.bind("<Motion>", motion)
+    canvas.bind("<Leave>", lambda e: canvas.itemconfigure(hover, state="hidden"))
+    canvas.bind("<Button-1>", click)
+    win.bind("<Escape>", close_menu)
+    win.bind("<FocusOut>", lambda e: root.after(80, close_menu) if menu_win is win else None)
+    menu_click_id = root.bind("<Button-1>", lambda e: None if e.widget is menu_button else close_menu(), add="+")
+    win.focus_force()
  
 menu_button.bind("<Button-1>", show_menu)
  

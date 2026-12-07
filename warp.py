@@ -13,7 +13,7 @@ def parse_status(text):
     value = match.group(1).strip().lower()
     if value == "connected":
         return "connected"
-    if value in ("disconnected", "connecting", "disconnecting"):
+    if value in ("disconnected", "connecting", "disconnecting", "error"):
         return value
     return "unknown"
 

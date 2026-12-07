@@ -14,16 +14,28 @@ Applications can ignore proxy environment variables, use their own proxy setting
 
 * Windows 10/11 x64; Python 3.12+ with Tkinter (included in the standard Windows Python installer).
 * An installed, registered and working Cloudflare WARP client and service. Complete any enrollment, terms acceptance or sign-in using the official client. This tool does not handle credentials.
-* No third-party packages, C++ compiler or Visual Studio required. `requirements.txt` is intentionally empty.
+* CustomTkinter is the only direct Python dependency; install it via `requirements.txt`. No C++ compiler or Visual Studio required.
 
 Unzip the project. From PowerShell in the project directory:
 
 ```powershell
+py -3.12 -m pip install -r requirements.txt
 py -3.12 -m unittest discover -s tests -v
 py -3.12 app.py
 ```
 
-Use another Python version (`py -3.13`, for example) if necessary. Optionally copy `config.example.json` to `config.json` in the working directory and edit it. `port` defaults to 8080; `poll_seconds` defaults to 2 (allowed 1–60); `command` defaults to empty. Port can also be changed in the UI before starting. Settings edited in the UI are not saved automatically.
+Use another Python version (`py -3.13`, for example) if necessary. Optionally copy `config.example.json` to `config.json` in the working directory and edit it. `port` defaults to 8080; `poll_seconds` defaults to 2 (allowed 1–60); `command` defaults to empty. Port can also be changed under Port settings in the top-right menu before starting. Settings edited in the UI are not saved automatically.
+
+## Windows executable
+
+Install PyInstaller and build from the project folder. The theme, icons, and CustomTkinter data must be bundled:
+
+```powershell
+py -3.14 -m pip install -r requirements.txt pyinstaller
+py -3.14 -m PyInstaller --clean --noconfirm --onefile --windowed --name "Espress0-WARP-Proxy" --icon "assets\icon.ico" --add-data "assets;assets" --add-data "vendor\azure;vendor\azure" --collect-all customtkinter app.py
+```
+
+The executable is created in `dist`. Remove `--windowed` if terminal logging is needed. This build has not been tested on Windows or Python 3.14.
 
 ## Usage
 
@@ -31,14 +43,26 @@ The supplied block banner is used for the application icon and printed when laun
 
 
 1. Start the official WARP client/service, complete setup, and run this launcher. The diagnostics show the discovered executable, its help output, and commands it advertises.
-2. Click **Connect WARP**, then wait for the status to show `connected`. Errors and status changes appear in Diagnostics. WARP connect may be asynchronous.
-3. Choose a port and click **Start proxy**. Only `127.0.0.1` is allowed. Configure an application to use `http://127.0.0.1:8080` (substitute your port) as its HTTP and HTTPS proxy, or enter an executable command and click **Launch**. Example: `"C:\Program Files\Example\example.exe" --option`.
+2. Use the WARP **Connect / Disconnect** button and wait for the CLI status to update. Errors and status changes appear in Diagnostics, available from the top-right menu. WARP connect may be asynchronous.
+3. Choose a port under **Port settings** in the menu, then use the **Local proxy** switch. Only `127.0.0.1` is allowed. Configure an application to use `http://127.0.0.1:8080` (substitute your port) as its HTTP and HTTPS proxy, or enter an executable command and click **Launch**. Example: `"C:\Program Files\Example\example.exe" --option`.
+The top-right menu can copy the proxy URL or PowerShell proxy environment commands. Pasting those commands changes only the current PowerShell process and its children, not system-wide settings. The launcher supports browsing for an executable and keeps up to ten recently launched commands in memory. Active-connection counts are approximate and updated on each status poll.
+
 4. For compatible programs, the launched process inherits `HTTP_PROXY`, `HTTPS_PROXY`, `http_proxy`, and `https_proxy` pointing to the local proxy. `NO_PROXY` and `no_proxy` are removed only from that child environment. No system-wide environment changes are made. Test whether the application actually honors them.
 5. On a detected disconnect, the proxy is stopped and active connections closed. Reconnect manually, wait for Connected, and start the proxy again. Stop proxy or close the window to clean up. Disconnecting WARP via the UI first stops the proxy. Closing this launcher does not disconnect WARP or terminate launched applications.
 
-Diagnostics also print to the terminal with timestamps when launched with `py` or `python`. A `pythonw` launch has no terminal output. Logs may contain CLI output and error details; review them before sharing.
+The Diagnostics window supports severity filters, clear, copy, and auto-scroll. Diagnostic messages also print to the terminal with timestamps when launched with `py` or `python`. A `pythonw` launch has no terminal output. Logs may contain CLI output and error details; review them before sharing.
 
-The interface uses [Azure ttk theme](https://github.com/rdbende/Azure-ttk-theme) by rdbende (MIT license, bundled in `vendor/azure`); its dark accent assets were recoloured green. The dashboard takes visual inspiration from [this dark VPN interface](https://www.bypeople.com/vpn-graphic-ui/) and [Microsoft’s Fluent colour guidance](https://learn.microsoft.com/en-us/windows/apps/design/signature-experiences/color).
+Rounded cards and navigation use [CustomTkinter](https://github.com/TomSchimansky/CustomTkinter), inspired by its [dashboard example](https://github.com/TomSchimansky/CustomTkinter/blob/master/examples/complex_example.py) and [ctk-app-shell](https://github.com/kurotyy-svg/ctk-app-shell). The remaining themed Tk controls use [Azure ttk theme](https://github.com/rdbende/Azure-ttk-theme) by rdbende (MIT license, bundled in `vendor/azure`); its dark accent assets were recoloured green. The dashboard takes visual inspiration from [this dark VPN interface](https://www.bypeople.com/vpn-graphic-ui/) and [Microsoft’s Fluent colour guidance](https://learn.microsoft.com/en-us/windows/apps/design/signature-experiences/color).
+
+## Public IP diagnostics
+
+When WARP reports connected, the app checks IPs automatically. Open **WARP IP details** from the top-right menu to see the results; **Check IPs** retries. The diagnostic identifies exactly one active adapter named `CloudflareWARP` or described as `Cloudflare WARP Interface Tunnel` using Windows PowerShell network cmdlets. It resolves `api.ipify.org` for IPv4 and `api64.ipify.org` for IPv6 separately. For each candidate it checks that Windows' best route points to that adapter, selects the adapter using Windows `IP_UNICAST_IF` or `IPV6_UNICAST_IF`, performs a certificate-verified HTTPS request without using proxy environment variables, and rechecks the route and WARP status. If identification, binding, validation, or the check fails, it reports unavailable instead of falling back to an unbound HTTPS connection. IPv4 and IPv6 failures are independent. Windows DNS resolution happens normally and is **not** explicitly bound to the adapter; DNS requests may use another path. Checks send your egress IP to ipify. They don't modify routing, firewall rules, or system proxy settings.
+
+The adapter IPv6 is the local address assigned to the WARP interface. It is **not** the public egress IPv6. The `/64` is calculated from the returned public IPv6, not the adapter address. The comparison uses the most recent successful checks in the preceding connection session and reports missing data as not comparable. Values are kept only in memory. Reconnecting does not guarantee a different IP.
+
+A best-route lookup and interface-bound socket reduce accidental direct HTTPS checks; they **cannot prove** Cloudflare carried the traffic. The route or WARP state can change between checks; policies, split tunnels, DNS, client modes, or OS behavior can affect the result. The IP check is not a kill switch and does not verify the proxy's destination routes. Validate actual behavior on your Windows installation and network before relying on it.
+
+The diagnostics rely on the built-in `Get-NetAdapter`, `Get-NetIPAddress`, and `Find-NetRoute` PowerShell cmdlets, and may be unavailable under restricted policies, different adapter names, missing IPv6, or unsupported socket options. Open **Diagnostics** from the top-right menu for the failure reason. No admin rights are deliberately requested.
 
 ## CLI compatibility and troubleshooting
 
@@ -56,4 +80,4 @@ HTTP/1.0 and HTTP/1.1 absolute-form `http://` requests and CONNECT tunnels are s
 
 ## Project layout and testing
 
-`warp.py`: CLI discovery and status; `proxy.py`: asyncio networking; `launcher.py`: child environment; `config.py`: configuration; `app.py`: Tkinter UI; `tests/`: standard-library unit and loopback integration tests. The tests simulate WARP status and use loopback HTTP/CONNECT servers; they do not test real WARP, Windows routes, GUI behavior or leak prevention.
+`warp.py`: CLI discovery and status; `ip_diagnostics.py`: interface-bound IP checks and adapter discovery; `connection_monitor.py`: disconnection response; `proxy.py`: asyncio networking; `launcher.py`: child environment; `config.py`: configuration; `app.py`: Tkinter UI; `tests/`: standard-library unit and loopback integration tests. The tests simulate WARP status and use loopback HTTP/CONNECT servers; they do not test real WARP, Windows routes, GUI behavior or leak prevention.

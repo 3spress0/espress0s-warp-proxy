@@ -96,15 +96,16 @@ class LocalProxy:
 
     async def stop(self):
         async with self.lifecycle_lock:
-            if self.server:
-                self.server.close()
-                await self.server.wait_closed()
-                self.server = None
-            for writer in list(self.writers): writer.close()
+            server = self.server
+            self.server = None
+            if server:
+                server.close()
             current = asyncio.current_task()
             tasks = [t for t in self.tasks if t != current]
             for task in tasks: task.cancel()
+            for writer in list(self.writers): writer.close()
             if tasks: await asyncio.gather(*tasks, return_exceptions=True)
+            if server: await server.wait_closed()
 
     async def pump(self, reader, writer):
         try:

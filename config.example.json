@@ -1,0 +1,5 @@
+{
+  "port": 8080,
+  "poll_seconds": 2,
+  "command": "\"C:\\Program Files\\Example\\example.exe\""
+}

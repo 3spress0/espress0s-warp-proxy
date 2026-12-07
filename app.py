@@ -198,6 +198,14 @@ TEXT = "#e7f3ed"
 MUTED = "#9eb3ac"
 AMBER = "#eabf79"
 
+#Windows otherwise groups this window under the Python executable icon
+if sys.platform == "win32":
+    try:
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("espress0.warpproxy.launcher")
+    except (OSError, AttributeError) as error:
+        log("Could not set Windows taskbar identity: " + str(error))
+
 root = tk.Tk()
 base_dir = Path(__file__).resolve().parent
 root.tk.call("source", str(base_dir / "vendor" / "azure" / "azure.tcl"))
@@ -207,7 +215,7 @@ icon_image = tk.PhotoImage(file=str(base_dir / "assets" / "icon.png"))
 root.iconphoto(True, icon_image)
 if sys.platform == "win32":
     try:
-        root.iconbitmap(default=str(base_dir / "assets" / "icon.ico"))
+        root.iconbitmap(str(base_dir / "assets" / "icon.ico"))
     except tk.TclError as error:
         log("Could not set Windows icon: " + str(error))
 root.title("Espress0's WARP Proxy")

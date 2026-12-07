@@ -1,7 +1,5 @@
 # Espress0's WARP Proxy
 
-AI-assisted code and documentation.
-
 A small Python/Tkinter desktop launcher for an **existing** Cloudflare WARP installation. WARP creates the tunnel; the proxy uses normal Windows networking. HTTP is forwarded, and HTTPS is carried through CONNECT without TLS interception. The program does not set a system proxy, change firewall rules, store credentials, or install WARP.
 
 ## Important security and routing limits
@@ -37,6 +35,10 @@ The supplied block banner is shown in the window and printed when launched from 
 3. Choose a port and click **Start proxy**. Only `127.0.0.1` is allowed. Configure an application to use `http://127.0.0.1:8080` (substitute your port) as its HTTP and HTTPS proxy, or enter an executable command and click **Launch**. Example: `"C:\Program Files\Example\example.exe" --option`.
 4. For compatible programs, the launched process inherits `HTTP_PROXY`, `HTTPS_PROXY`, `http_proxy`, and `https_proxy` pointing to the local proxy. `NO_PROXY` and `no_proxy` are removed only from that child environment. No system-wide environment changes are made. Test whether the application actually honors them.
 5. On a detected disconnect, the proxy is stopped and active connections closed. Reconnect manually, wait for Connected, and start the proxy again. Stop proxy or close the window to clean up. Disconnecting WARP via the UI first stops the proxy. Closing this launcher does not disconnect WARP or terminate launched applications.
+
+Diagnostics also print to the terminal with timestamps when launched with `py` or `python`. A `pythonw` launch has no terminal output. Logs may contain CLI output and error details; review them before sharing.
+
+The dashboard takes visual inspiration from [this dark VPN interface](https://www.bypeople.com/vpn-graphic-ui/) and [Microsoft’s Fluent colour guidance](https://learn.microsoft.com/en-us/windows/apps/design/signature-experiences/color).
 
 ## CLI compatibility and troubleshooting
 

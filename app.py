@@ -2,6 +2,8 @@
 import asyncio
 import concurrent.futures
 import queue
+import sys
+from datetime import datetime
 import threading
 import tkinter as tk
 from tkinter import ttk, messagebox
@@ -29,7 +31,14 @@ cli_lock = None
 
 #functions
 def log(text):
-    events.put(("log", str(text)))
+    message = "[" + datetime.now().strftime("%H:%M:%S") + "] " + str(text)
+    events.put(("log", message))
+    if sys.stdout is not None:
+        try:
+            print(message, flush=True)
+        except (OSError, UnicodeError, ValueError):
+            pass #no console, no problem
+
 
 def submit(coroutine):
     future = asyncio.run_coroutine_threadsafe(coroutine, loop)
@@ -144,9 +153,11 @@ def update_ui():
         while True:
             kind, value = events.get_nowait()
             if kind == "status":
-                status_text.set("WARP: " + value)
+                status_text.set(value.upper())
+                status_label.config(fg=GREEN if value == "connected" else AMBER)
             elif kind == "proxy":
-                proxy_text.set(value)
+                proxy_text.set(value.removeprefix("Proxy: "))
+                proxy_label.config(fg=GREEN if value.startswith("Proxy: listening") else AMBER)
             else:
                 output.config(state="normal")
                 output.insert("end", value + "\n")
@@ -178,52 +189,123 @@ def close_app():
     finish()
 
 #main window
+BG = "#0b1212"
+CARD = "#142020"
+BORDER = "#253938"
+GREEN = "#70e6b2"
+TEXT = "#e7f3ed"
+MUTED = "#9eb3ac"
+AMBER = "#eabf79"
+
 root = tk.Tk()
 root.title("Espress0's WARP Proxy")
-root.geometry("760x740")
-status_text = tk.StringVar(value="WARP: discovering CLI...")
-proxy_text = tk.StringVar(value="Proxy: stopped")
+root.geometry("980x820")
+root.minsize(780, 700)
+root.configure(bg=BG)
+status_text = tk.StringVar(value="CHECKING")
+proxy_text = tk.StringVar(value="stopped")
 
-frame = ttk.Frame(root, padding=12)
+#small helpers so the widgets don't become a wall of colour settings
+def label(parent, text="", size=10, color=TEXT, bg=CARD, bold=False, **kwargs):
+    weight = "bold" if bold else "normal"
+    return tk.Label(parent, text=text, bg=bg, fg=color, font=("Segoe UI", size, weight), **kwargs)
+
+def button(parent, text, command, primary=False):
+    bg = GREEN if primary else "#253a37"
+    fg = "#09231a" if primary else TEXT
+    return tk.Button(parent, text=text, command=command, bg=bg, fg=fg,
+                     activebackground="#a0f0cb" if primary else "#35504a", activeforeground=fg,
+                     relief="flat", borderwidth=0, padx=16, pady=8,
+                     font=("Segoe UI", 9, "bold"), cursor="hand2")
+
+def card(parent):
+    return tk.Frame(parent, bg=CARD, highlightbackground=BORDER, highlightthickness=1, padx=18, pady=15)
+
+frame = tk.Frame(root, bg=BG, padx=28, pady=22)
 frame.pack(fill="both", expand=True)
 
-#Tkinter doesn't understand ANSI codes, so give the blocks their own colour
-banner_text = tk.Text(frame, height=len(banner), width=41, font=("Consolas", 9),
-                      background="#092f22", foreground="#11ee8a", borderwidth=0,
-                      highlightthickness=0, wrap="none")
-for line in banner:
+#header + the block banner
+header = tk.Frame(frame, bg=BG)
+header.pack(fill="x", pady=(0, 18))
+heading = tk.Frame(header, bg=BG)
+heading.pack(side="left", fill="x", expand=True)
+label(heading, "E W P   /   LOCAL CONNECTION", 9, GREEN, BG, True).pack(anchor="w")
+label(heading, "WARP Proxy", 25, TEXT, BG, True).pack(anchor="w", pady=(3, 1))
+label(heading, "A small local gateway for your applications.", 10, MUTED, BG).pack(anchor="w")
+
+banner_text = tk.Text(header, height=10, width=41, font=("Consolas", 6),
+                      background=BG, foreground=GREEN, borderwidth=0,
+                      highlightthickness=0, wrap="none", takefocus=0)
+for line in banner[1:11]:
     banner_text.insert("end", line + "\n")
 banner_text.config(state="disabled")
-banner_text.pack(anchor="w", pady=(0, 5))
+banner_text.pack(side="right", padx=(10, 0))
 
-ttk.Label(frame, textvariable=status_text).pack(anchor="w")
-ttk.Label(frame, textvariable=proxy_text).pack(anchor="w", pady=(2, 8))
+#connection cards
+cards = tk.Frame(frame, bg=BG)
+cards.pack(fill="x")
+cards.columnconfigure(0, weight=1, uniform="cards")
+cards.columnconfigure(1, weight=1, uniform="cards")
+warp_card = card(cards)
+warp_card.grid(row=0, column=0, sticky="nsew", padx=(0, 7))
+proxy_card = card(cards)
+proxy_card.grid(row=0, column=1, sticky="nsew", padx=(7, 0))
 
-row = ttk.Frame(frame)
-row.pack(fill="x")
-ttk.Button(row, text="Connect WARP", command=lambda: submit(warp_action("connect"))).pack(side="left")
-ttk.Button(row, text="Disconnect WARP", command=lambda: submit(warp_action("disconnect"))).pack(side="left", padx=5)
+label(warp_card, "01   /   CLOUDFLARE WARP", 9, MUTED, CARD, True).pack(anchor="w")
+status_label = label(warp_card, size=17, color=AMBER, bold=True, textvariable=status_text)
+status_label.pack(anchor="w", pady=(8, 0))
+label(warp_card, "Managed through the installed WARP CLI", 9, MUTED).pack(anchor="w", pady=(2, 12))
+warp_actions = tk.Frame(warp_card, bg=CARD)
+warp_actions.pack(anchor="w")
+button(warp_actions, "Connect", lambda: submit(warp_action("connect")), True).pack(side="left")
+button(warp_actions, "Disconnect", lambda: submit(warp_action("disconnect"))).pack(side="left", padx=(7, 0))
 
-row = ttk.Frame(frame)
-row.pack(fill="x", pady=8)
-ttk.Label(row, text="127.0.0.1 port:").pack(side="left")
-port_entry = ttk.Entry(row, width=8)
+label(proxy_card, "02   /   LOCAL PROXY", 9, MUTED, CARD, True).pack(anchor="w")
+proxy_label = label(proxy_card, size=15, color=AMBER, bold=True, textvariable=proxy_text)
+proxy_label.pack(anchor="w", pady=(8, 0))
+port_row = tk.Frame(proxy_card, bg=CARD)
+port_row.pack(anchor="w", pady=(5, 11))
+label(port_row, "127.0.0.1 :", 10, MUTED).pack(side="left")
+port_entry = tk.Entry(port_row, width=7, bg="#0b1716", fg=TEXT, insertbackground=TEXT,
+                      relief="flat", font=("Consolas", 11), highlightthickness=1, highlightbackground=BORDER)
 port_entry.insert(0, str(config["port"]))
-port_entry.pack(side="left", padx=5)
-ttk.Button(row, text="Start proxy", command=start_button).pack(side="left")
-ttk.Button(row, text="Stop proxy", command=lambda: submit(stop_proxy())).pack(side="left", padx=5)
+port_entry.pack(side="left", padx=(8, 0), ipady=3)
+proxy_actions = tk.Frame(proxy_card, bg=CARD)
+proxy_actions.pack(anchor="w")
+button(proxy_actions, "Start proxy", start_button, True).pack(side="left")
+button(proxy_actions, "Stop", lambda: submit(stop_proxy())).pack(side="left", padx=(7, 0))
 
-ttk.Label(frame, text="Application command (quote paths with spaces):").pack(anchor="w")
-row = ttk.Frame(frame)
-row.pack(fill="x", pady=(3, 8))
-command_entry = ttk.Entry(row)
+#launch command
+launch_card = card(frame)
+launch_card.pack(fill="x", pady=(14, 0))
+launch_heading = tk.Frame(launch_card, bg=CARD)
+launch_heading.pack(fill="x")
+label(launch_heading, "03   /   APPLICATION LAUNCHER", 9, MUTED, CARD, True).pack(side="left")
+label(launch_heading, "Proxy environment variables only", 9, MUTED).pack(side="right")
+launch_row = tk.Frame(launch_card, bg=CARD)
+launch_row.pack(fill="x", pady=(10, 0))
+command_entry = tk.Entry(launch_row, bg="#0b1716", fg=TEXT, insertbackground=TEXT,
+                         relief="flat", font=("Consolas", 10), highlightthickness=1, highlightbackground=BORDER)
 command_entry.insert(0, config["command"])
-command_entry.pack(side="left", fill="x", expand=True)
-ttk.Button(row, text="Launch", command=launch_button).pack(side="left", padx=5)
+command_entry.pack(side="left", fill="x", expand=True, ipady=9)
+button(launch_row, "Launch app  →", launch_button, True).pack(side="left", padx=(8, 0))
+label(launch_card, "Quote paths with spaces. Applications may ignore proxy settings.", 9, MUTED).pack(anchor="w", pady=(8, 0))
 
-ttk.Label(frame, text="Diagnostics (Windows routing; no routing guarantee):").pack(anchor="w")
-output = tk.Text(frame, height=15, state="disabled", wrap="word")
+#diagnostics
+log_head = tk.Frame(frame, bg=BG)
+log_head.pack(fill="x", pady=(19, 7))
+label(log_head, "DIAGNOSTICS", 10, TEXT, BG, True).pack(side="left")
+label(log_head, "Also printed to your terminal", 9, MUTED, BG).pack(side="right")
+log_box = tk.Frame(frame, bg=CARD, highlightbackground=BORDER, highlightthickness=1)
+log_box.pack(fill="both", expand=True)
+scrollbar = tk.Scrollbar(log_box)
+scrollbar.pack(side="right", fill="y")
+output = tk.Text(log_box, height=6, state="disabled", wrap="word", bg="#101b1a", fg="#b7cdc3",
+                 insertbackground=TEXT, relief="flat", padx=12, pady=10,
+                 font=("Consolas", 9), yscrollcommand=scrollbar.set)
 output.pack(fill="both", expand=True)
+scrollbar.config(command=output.yview)
+label(frame, "WARP status ≠ route verification  •  This is not a kill switch", 9, AMBER, BG).pack(anchor="w", pady=(9, 0))
 
 print_banner() #also works when the launcher starts from a terminal
 threading.Thread(target=loop.run_forever, daemon=True).start()

@@ -4,6 +4,10 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   test:
@@ -14,12 +18,13 @@ jobs:
         os: [ubuntu-latest, windows-latest]
         python-version: ["3.12", "3.13", "3.14"]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      # v7 detects this repository's SHA-256 object format; v4 cannot fetch it.
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
       - name: Compile all modules
-        run: python -m compileall -q .
+        run: python -m compileall -q app.py banner.py config.py connection_monitor.py ip_diagnostics.py launcher.py proxy.py socks5.py warp.py tests
       - name: Lint (pyflakes rules)
         run: |
           python -m pip install ruff

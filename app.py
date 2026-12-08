@@ -22,7 +22,7 @@ from ip_diagnostics import warp_adapter, fetch_ip, fetch_ip_via_proxy, ipv6_pref
 from proxy import LocalProxy
 from warp import Warp, describe_mode, mode_is_local_proxy, mode_routes_traffic
 
-APP_VERSION = "2.3.0"
+APP_VERSION = "2.4.0"
 
 #colours
 BG = "#101615"
@@ -41,7 +41,7 @@ try:
     config = load()
     config_error = None
 except (ValueError, OSError) as error:
-    config = {"port": 8080, "poll_seconds": 2, "command": "", "upstream_socks5": ""}
+    config = {"port": 8080, "poll_seconds": 2, "command": "", "upstream_socks5": "", "warp_proxy_port": 40000}
     config_error = str(error)
 
 events = queue.Queue()
@@ -68,6 +68,9 @@ warp_mode = None
 launched = [] #processes started through the launcher
 close_launched_apps = True #session toggle in the menu
 port_value = config["port"]
+proxy_only_previous_mode = None
+proxy_only_previous_upstream = None
+proxy_only_previous_upstream_known = False
 tick = 0
 toast_job = None
 diag_win = None
@@ -149,6 +152,8 @@ async def refresh_mode():
                 log("WARP is in " + describe_mode(mode) + " mode (" + mode + "): traffic from this app's proxy is not routed through WARP.")
         elif mode and proxy.upstream and mode_routes_traffic(mode) is True:
             log("WARP is in " + describe_mode(mode) + " mode (" + mode + "): the configured SOCKS5 upstream may not be available.")
+        elif mode and mode_routes_traffic(mode) is True:
+            log("WARP is in " + describe_mode(mode) + " mode (" + mode + "): all apps use WARP, not just this proxy.")
         elif mode:
             log("WARP mode: " + describe_mode(mode) + " (" + mode + ")")
     events.put(("mode", mode))
@@ -228,6 +233,7 @@ def refresh_button():
 
 
 proxy = LocalProxy(check_warp, log, upstream=config["upstream_socks5"])
+configured_upstream = proxy.upstream #what to restore if the app did not make the switch
 
 async def initialize():
     global cli_lock, operation_lock, ip_lock
@@ -244,6 +250,8 @@ async def initialize():
 
     if proxy.upstream:
         log("SOCKS5 upstream enabled: socks5://" + proxy.upstream[0] + ":" + str(proxy.upstream[1]))
+
+    await refresh_mode()
 
     while True:
         await check_and_stop(check_warp, proxy, stop_proxy, log)
@@ -328,8 +336,117 @@ async def reconnect_action():
     await refresh_ips()
 
 
+async def proxy_only_action():
+    # Switch between WARP's system-wide tunnel and Local proxy mode. In Local
+    # proxy mode only traffic sent to this app's HTTP proxy reaches WARP.
+    global proxy_only_previous_mode, proxy_only_previous_upstream, proxy_only_previous_upstream_known, suppress_ip_refresh
+    if cli_lock is None or operation_lock is None:
+        log("WARP discovery is not ready yet")
+        return
+    if operation_lock.locked():
+        log("A WARP command is already in progress")
+        events.put(("toast", "WARP is busy"))
+        return
+    async with operation_lock:
+        await refresh_mode()
+        if not warp_mode:
+            log("Cannot switch WARP mode: the current mode could not be read")
+            events.put(("toast", "Could not read WARP mode"))
+            return
+        suppress_ip_refresh = True
+        events.put(("warp_busy", True))
+        proxy_was_running = proxy.server is not None
+        proxy_was_port = proxy.server.sockets[0].getsockname()[1] if proxy_was_running else None
+        previous_mode = warp_mode
+        previous_upstream = proxy.upstream
+        enabling = not mode_is_local_proxy(warp_mode)
+        restored = False
+        try:
+            if proxy_was_running:
+                await stop_proxy()
+            if await check_warp():
+                async with cli_lock:
+                    result = await asyncio.to_thread(warp.invoke, "disconnect")
+                log("WARP disconnect: " + result)
+                if not await wait_for_status("disconnected", 45):
+                    raise RuntimeError("WARP did not report disconnected within 45 seconds")
+            if enabling:
+                async with cli_lock:
+                    result = await asyncio.to_thread(warp.set_mode, "proxy")
+                log("WARP mode proxy: " + result)
+                proxy.upstream = ("127.0.0.1", config["warp_proxy_port"])
+                proxy_only_previous_mode = previous_mode
+                proxy_only_previous_upstream = previous_upstream
+                proxy_only_previous_upstream_known = True
+                log("Local proxy upstream: socks5://127.0.0.1:" + str(config["warp_proxy_port"]))
+            else:
+                target = proxy_only_previous_mode or "warp"
+                async with cli_lock:
+                    result = await asyncio.to_thread(warp.set_mode, target)
+                log("WARP mode " + target + ": " + result)
+                if proxy_only_previous_upstream_known:
+                    proxy.upstream = proxy_only_previous_upstream
+                else:
+                    proxy.upstream = configured_upstream
+                proxy_only_previous_mode = None
+                proxy_only_previous_upstream = None
+                proxy_only_previous_upstream_known = False
+                if proxy.upstream:
+                    log("Local proxy upstream restored: socks5://" + proxy.upstream[0] + ":" + str(proxy.upstream[1]))
+                else:
+                    log("Local proxy upstream cleared; proxied traffic uses normal Windows routing.")
+            async with cli_lock:
+                result = await asyncio.to_thread(warp.invoke, "connect")
+            log("WARP connect: " + result)
+            if not await wait_for_status("connected", 60):
+                raise RuntimeError("WARP did not report connected within 60 seconds")
+            await refresh_mode()
+            if enabling and not (warp_mode and mode_is_local_proxy(warp_mode)):
+                raise RuntimeError("WARP did not enter Local proxy mode")
+            if not enabling and warp_mode and mode_is_local_proxy(warp_mode):
+                raise RuntimeError("WARP did not leave Local proxy mode")
+            if proxy_was_running and proxy_was_port is not None:
+                await start_proxy(proxy_was_port)
+                if proxy.server is None:
+                    raise RuntimeError("The local proxy did not restart")
+            if enabling and not proxy_was_running:
+                log("Proxy-only WARP enabled. Start the local proxy to use it.")
+            events.put(("toast", "Proxy-only WARP enabled" if enabling else "Full-tunnel WARP restored"))
+        except Exception as error:
+            log("WARP mode switch failed: " + str(error))
+            events.put(("toast", "WARP mode switch failed - see diagnostics"))
+            try:
+                async with cli_lock:
+                    result = await asyncio.to_thread(warp.set_mode, previous_mode)
+                log("WARP mode restore " + previous_mode + ": " + result)
+                proxy.upstream = previous_upstream
+                async with cli_lock:
+                    result = await asyncio.to_thread(warp.invoke, "connect")
+                log("WARP connect: " + result)
+                if await wait_for_status("connected", 60):
+                    await refresh_mode()
+                    restored = True
+            except Exception as restore_error:
+                log("Could not restore the previous WARP mode: " + str(restore_error))
+            finally:
+                proxy_only_previous_mode = None
+                proxy_only_previous_upstream = None
+                proxy_only_previous_upstream_known = False
+            if restored and proxy_was_running and proxy_was_port is not None and proxy.server is None:
+                await start_proxy(proxy_was_port)
+        finally:
+            suppress_ip_refresh = False
+            events.put(("warp_busy", False))
+    if proxy.server is not None or not (warp_mode and mode_is_local_proxy(warp_mode)):
+        await refresh_ips()
+
+
 async def start_proxy(port):
     try:
+        await refresh_mode()
+        if warp_mode and mode_is_local_proxy(warp_mode) and not proxy.upstream:
+            proxy.upstream = ("127.0.0.1", config["warp_proxy_port"])
+            log("WARP Local proxy mode: using socks5://127.0.0.1:" + str(config["warp_proxy_port"]) + " as the proxy upstream.")
         host, actual_port = await proxy.start("127.0.0.1", port)
         events.put(("proxy", actual_port))
         via = (" via SOCKS5 " + proxy.upstream[0] + ":" + str(proxy.upstream[1])) if proxy.upstream else ""
@@ -608,6 +725,29 @@ def proxy_toggle():
     else:
         toast("Connect WARP first")
 
+def proxy_only_toggle():
+    if warp_command_busy or current_status in ("connecting", "disconnecting"):
+        toast("WARP is busy")
+        return
+    if not warp_mode:
+        toast("Could not read WARP mode")
+        return
+    enabling = not mode_is_local_proxy(warp_mode)
+    if enabling:
+        message = ("Switch WARP to Local proxy mode?\n\n"
+                   "Only applications configured to use this local proxy will use WARP. "
+                   "Firefox and other applications will connect directly.\n\n"
+                   "WARP will disconnect and reconnect.")
+    else:
+        message = ("Switch WARP back to full-tunnel mode?\n\n"
+                   "Every application, including Firefox, will be routed through WARP again.\n\n"
+                   "WARP will disconnect and reconnect.")
+    if not messagebox.askyesno("Proxy-only WARP", message):
+        return
+    if not confirm_close_connections("Switch WARP mode"):
+        return
+    submit(proxy_only_action())
+
 def proxy_url():
     return "http://127.0.0.1:" + str(proxy_port) if proxy_port is not None else None
 
@@ -705,6 +845,9 @@ def open_launcher():
 def open_about():
     messagebox.showinfo("About & limits", (
         f"Espress0's WARP Proxy  v{APP_VERSION}\n\n"
+        "WARP in Traffic and DNS or Traffic only mode tunnels every app, including Firefox, "
+        "even when that app has no proxy settings. Use the proxy-only WARP menu action to switch "
+        "WARP to Local proxy mode; then only apps pointed at this local proxy use WARP.\n\n"
         "Not a kill switch: WARP can drop between status checks and traffic can leak.\n\n"
         "'Connected' or an IP check does not prove a destination or DNS lookup uses WARP.\n\n"
         "Reconnecting does not guarantee a different egress IP.\n\n"
@@ -832,15 +975,21 @@ def apply_state():
         info1.config(text="Proxy off")
     if not running:
         info2.config(text="")
-    if warp_mode and connected and mode_routes_traffic(warp_mode) is False:
-        if proxy.upstream and mode_is_local_proxy(warp_mode):
-            info3.config(text=describe_mode(warp_mode) + " mode \u2022 proxy via SOCKS5")
+    if warp_mode and connected and mode_is_local_proxy(warp_mode):
+        if not proxy.upstream:
+            text, color = ("Local proxy mode \u2022 no SOCKS5 upstream", AMBER)
+        elif running:
+            text, color = ("Proxy-only \u2022 selected apps use WARP", GREEN)
         else:
-            info3.config(text=describe_mode(warp_mode) + " mode \u2022 traffic not tunnelled")
-    elif warp_mode and connected and proxy.upstream and mode_routes_traffic(warp_mode) is True:
-        info3.config(text=describe_mode(warp_mode) + " mode \u2022 SOCKS5 upstream may be unavailable")
+            text, color = ("Proxy-only \u2022 local proxy off", MUTED)
+    elif warp_mode and connected and mode_routes_traffic(warp_mode) is True:
+        text, color = (("All apps use WARP \u2022 SOCKS5 may fail", AMBER) if proxy.upstream
+                       else ("All apps use WARP (Firefox too)", AMBER))
+    elif warp_mode and connected and mode_routes_traffic(warp_mode) is False:
+        text, color = (describe_mode(warp_mode) + " \u2022 traffic not tunnelled", AMBER)
     else:
-        info3.config(text="")
+        text, color = ("", AMBER)
+    info3.config(text=text, fg=color)
     proxy_switch.set("on" if running else "off", dim=not connected and not running)
     card.itemconfig(card_sub, text=("Listening on 127.0.0.1:" + str(proxy_port)) if running
                     else ("Off  \u2022  port " + str(port_value)) if connected else "Needs WARP connected",
@@ -1015,6 +1164,8 @@ def show_menu(_event=None):
     items = [("Launch app\u2026", open_launcher, running), ("Copy proxy URL", copy_url, running),
              ("Copy PowerShell env", copy_env, running),
              ("Close apps with proxy: " + ("On" if close_launched_apps else "Off"), toggle_close_launched, True), None,
+             ("Restore full-tunnel WARP" if warp_mode and mode_is_local_proxy(warp_mode) else "Use proxy-only WARP",
+              proxy_only_toggle, warp_ready),
              ("WARP IP details", lambda: open_window(ip_win), True), ("Reconnect & check IP", reconnect_toggle, warp_ready),
              ("Diagnostics", open_diagnostics, True),
              ("About & limits", open_about, True), None, ("Quit", close_app, True)]

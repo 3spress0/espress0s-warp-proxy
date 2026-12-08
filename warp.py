@@ -100,6 +100,16 @@ class Warp:
             raise RuntimeError(f"CLI help did not advertise '{command}'; check Diagnostics and your WARP version.")
         return self.run(command)
 
+    def set_mode(self, mode):
+        # Current builds use `warp-cli mode <mode>`; older builds use `set-mode`.
+        if not isinstance(mode, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_+-]*", mode):
+            raise ValueError("Invalid WARP mode")
+        if "mode" in self.commands:
+            return self.run("mode", mode)
+        if "set-mode" in self.commands:
+            return self.run("set-mode", mode)
+        raise RuntimeError("CLI help did not advertise 'mode' or 'set-mode'; cannot change the WARP mode.")
+
     def status(self):
         output = self.invoke("status")
         return parse_status(output), output

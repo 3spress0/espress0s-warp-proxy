@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 
 import warp
 
@@ -36,6 +37,36 @@ class ModeTests(unittest.TestCase):
         self.assertEqual(warp.describe_mode("proxy"), "Local proxy")
         self.assertEqual(warp.describe_mode("tunnel_only"), "Traffic only")
         self.assertEqual(warp.describe_mode("SomethingNew"), "SomethingNew")
+
+
+class SetModeTests(unittest.TestCase):
+    def test_current_cli_uses_mode(self):
+        client = warp.Warp("cli.exe")
+        client.commands = {"mode", "set-mode"}
+        with patch.object(client, "run", return_value="ok") as run:
+            self.assertEqual(client.set_mode("proxy"), "ok")
+        run.assert_called_once_with("mode", "proxy")
+
+    def test_older_cli_uses_set_mode(self):
+        client = warp.Warp("cli.exe")
+        client.commands = {"set-mode"}
+        with patch.object(client, "run", return_value="ok") as run:
+            self.assertEqual(client.set_mode("proxy"), "ok")
+        run.assert_called_once_with("set-mode", "proxy")
+
+    def test_missing_mode_command(self):
+        client = warp.Warp("cli.exe")
+        client.commands = {"status"}
+        with self.assertRaisesRegex(RuntimeError, "mode"):
+            client.set_mode("proxy")
+
+    def test_invalid_mode(self):
+        client = warp.Warp("cli.exe")
+        client.commands = {"mode"}
+        for value in ("", "war p", "--help", None, 40000):
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError):
+                    client.set_mode(value)
 
 
 if __name__ == "__main__":

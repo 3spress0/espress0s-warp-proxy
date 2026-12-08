@@ -1,6 +1,24 @@
 # Espress0's WARP Proxy
 
+```text
+                                         
+                         ░░░             
+ ▒▒░░▀▀████  ▒▒░░  ████  ████  ▒▒░░▀▀    
+ ▒▒▒▒  ░░██  ▒▒▒▒  ░░██  ░░██  ▒▒▒▒  ░░  
+ ▒▒▒▒▄▄▓▒░░  ▒▒▒▒  ░░░░  ░░░░  ▒▒▒▒  ░░░░
+ ▓▓▒▒        ▓▓▒▒  ▒▒░░  ▒▒░░  ▓▓▒▒  ▒▒░░
+ ▓▓▓▓  ▒▒▒▒  ▓▓▓▓  ▒▒▒▒  ▒▒▒▒  ▓▓▓▓  ▒▒▒▒
+ ▓▓▓▓  ▒▒▒▒  ▓▓▓▓  ▒▒▒▒  ▒▒▒▒  ▓▓▓▓  ▒▒▒▒
+ ▓▓▓▓▄▄▓▓▒▒  ▓▓▓▓▄▄▓▓▒▒▄▄▓▓▒▒  ▓▓▓▓▄▄▓▓▒▒
+                               ▓▓▓▓      
+                               ▓▓█▓      
+                                         
+                                         
+```
+
 A small Python/Tkinter desktop launcher for an **existing** Cloudflare WARP installation. WARP creates the tunnel; the proxy uses normal Windows networking, or an optional unauthenticated SOCKS5 upstream such as WARP's Local proxy mode. HTTP is forwarded, and HTTPS is carried through CONNECT without TLS interception. The program does not set a system proxy, change firewall rules, store credentials, or install WARP.
+
+WARP's **Traffic and DNS** and **Traffic only** modes tunnel the whole machine, not just this proxy. The app warns about this, and **Use proxy-only WARP** in the top-right menu switches WARP to Local proxy mode so only apps pointed at this local proxy use WARP.
 
 ## Important security and routing limits
 
@@ -26,7 +44,7 @@ py -3.12 -m unittest discover -s tests -v
 py -3.12 app.py
 ```
 
-Use another Python version (`py -3.13`, for example) if necessary. Optionally copy `config.example.json` to `config.json` in the working directory and edit it. `port` defaults to 8080; `poll_seconds` defaults to 2 (allowed 1–60); `command` defaults to empty; `upstream_socks5` defaults to empty (disabled). Set it to `socks5://127.0.0.1:40000` to chain proxied connections through WARP Local proxy mode; only unauthenticated `socks5://` or `socks5h://` URLs with a host and optional port are accepted (the port defaults to 1080). Port can also be changed under Port settings in the top-right menu before starting. Settings edited in the UI are not saved automatically.
+Use another Python version (`py -3.13`, for example) if necessary. Optionally copy `config.example.json` to `config.json` in the working directory and edit it. `port` defaults to 8080; `poll_seconds` defaults to 2 (allowed 1–60); `command` defaults to empty; `upstream_socks5` defaults to empty (disabled); `warp_proxy_port` defaults to 40000 (allowed 1–65535). Set `upstream_socks5` to `socks5://127.0.0.1:40000` to chain proxied connections through WARP Local proxy mode; only unauthenticated `socks5://` or `socks5h://` URLs with a host and optional port are accepted (the port defaults to 1080). Change `warp_proxy_port` only if WARP's local proxy port was customized with `warp-cli proxy port`. Port can also be changed under Port settings in the top-right menu before starting. Settings edited in the UI are not saved automatically; the proxy-only action sets its upstream in memory for the current run.
 
 ## Windows executable
 
@@ -41,26 +59,36 @@ The executable is created in `dist`. Remove `--windowed` if terminal logging is 
 
 ## Usage
 
-The supplied block banner is used for the application icon and printed when launched from a terminal. Terminal colours use a simplified green palette; `NO_COLOR` disables ANSI colour, and redirected output is plain text.
+The supplied block banner at the top of this README is used for the application icon and printed when launched from a terminal. Terminal colours use a simplified green palette; `NO_COLOR` disables ANSI colour, and redirected output is plain text.
 
 
 1. Start the official WARP client/service, complete setup, and run this launcher. The diagnostics show the discovered executable, its help output, and commands it advertises.
-2. Use the WARP **Connect / Disconnect** button and wait for the CLI status to update. Errors and status changes appear in Diagnostics, available from the top-right menu. WARP connect may be asynchronous. **Reconnect & check IP** (in the menu and in WARP IP details) disconnects, waits, reconnects, restarts the proxy if it was running, and then checks the egress IP. It asks before closing active connections and launched applications. Cloudflare does not guarantee a different IP after reconnecting.
+2. Use the WARP **Connect / Disconnect** button and wait for the CLI status to update. Errors and status changes appear in Diagnostics, available from the top-right menu. WARP connect may be asynchronous. In Traffic and DNS or Traffic only mode, connecting WARP tunnels the whole machine; the main window shows **All apps use WARP (Firefox too)**. Use **Use proxy-only WARP** to avoid that (see below). **Reconnect & check IP** (in the menu and in WARP IP details) disconnects, waits, reconnects, restarts the proxy if it was running, and then checks the egress IP. It asks before closing active connections and launched applications. Cloudflare does not guarantee a different IP after reconnecting.
 3. Choose a port under **Port settings** in the menu, then use the **Local proxy** switch. Only `127.0.0.1` is allowed. Configure an application to use `http://127.0.0.1:8080` (substitute your port) as its HTTP and HTTPS proxy, or open **Launch application** from the menu, enter an executable command and click **Launch**. Example: `"C:\Program Files\Example\example.exe" --option`.
    The top-right menu can copy the proxy URL or PowerShell proxy environment commands. Pasting those commands changes only the current PowerShell process and its children, not system-wide settings. The launcher dialog supports browsing for an executable and keeps up to ten recently launched commands in memory. Active-connection counts are approximate and updated on each status poll.
 
 4. For compatible programs, the launched process inherits `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `http_proxy`, `https_proxy`, and `all_proxy` pointing to the local proxy. `NO_PROXY` and `no_proxy` are removed only from that child environment. No system-wide environment changes are made. Test whether the application actually honors them.
 5. On a detected disconnect, the proxy is stopped and active connections closed. Reconnect manually, wait for Connected, and start the proxy again. Stop proxy or close the window to clean up. Disconnecting WARP via the UI first stops the proxy. Closing this launcher does not disconnect WARP. By default, stopping the proxy (including on a detected disconnect and when quitting) also force-closes applications started from the launcher and their child processes, so they cannot silently fall back to a direct connection; the menu item **Close apps with proxy** turns this off for the session, and the app asks before closing anything when you stop manually. This is best effort: a launcher stub that starts the real program and exits cannot be tracked, and it is not a firewall.
 
-### Proxy-only WARP (optional)
+### Proxy-only WARP (recommended for per-app routing)
 
-WARP's Traffic and DNS and Traffic only modes tunnel the whole machine; a local proxy port cannot restrict WARP to one port. To send only proxied traffic through WARP, use WARP's own Local proxy mode:
+WARP's Traffic and DNS and Traffic only modes tunnel the whole machine; a local proxy port cannot restrict WARP to one port. To send only proxied traffic through WARP, use WARP's own Local proxy mode.
+
+The easiest way is the app's one-click switch:
+
+1. Open the top-right menu and choose **Use proxy-only WARP**. Confirm the prompt. The app disconnects WARP, switches it to Local proxy mode (`warp-cli mode proxy`, or `set-mode proxy` on older builds), points the local proxy at `socks5://127.0.0.1:<warp_proxy_port>`, reconnects WARP, and restarts the local proxy if it was running.
+2. If the local proxy is off, start it, then point only the applications you want at `http://127.0.0.1:8080` (or the port you chose). Firefox and other unconfigured apps connect directly.
+3. Choose **Restore full-tunnel WARP** to switch back. The app remembers the previous WARP mode and local proxy upstream for the current session.
+
+Manual setup, if you prefer not to let the app change the WARP mode:
 
 1. Put WARP in Local proxy mode and connect it. Current builds use `warp-cli mode proxy`; older builds use `warp-cli set-mode proxy`. Then run `warp-cli connect`. WARP exposes an unauthenticated SOCKS5 proxy on `127.0.0.1:40000` by default. Check `warp-cli settings list` for a mode such as `proxy` (or `WarpProxy` on older builds), or inspect `warp-cli proxy --help`.
-2. Set `"upstream_socks5": "socks5://127.0.0.1:40000"` in `config.json`.
+2. Set `"upstream_socks5": "socks5://127.0.0.1:40000"` in `config.json` (or set `warp_proxy_port` to match a customized WARP port).
 3. Start this app and point applications at `http://127.0.0.1:8080` (or the port you chose). Only applications configured to use the proxy (or WARP's SOCKS5 directly) use WARP; other traffic bypasses WARP.
 
-The app does not verify that the upstream is WARP and never falls back to a direct connection when the upstream fails. If WARP is still in Traffic and DNS or Traffic only mode, the upstream may not be listening; the Diagnostics log warns about that combination.
+If WARP is already in Local proxy mode when the app starts and no upstream is configured, the app uses `127.0.0.1:<warp_proxy_port>` automatically before it starts the local proxy, instead of silently connecting directly.
+
+The app does not verify that the upstream is WARP and never falls back to a direct connection when the upstream fails. If WARP is still in Traffic and DNS or Traffic only mode, the upstream may not be listening; the Diagnostics log warns about that combination. If an administrator locks the WARP mode, the one-click switch fails, restores the previous mode, and logs the CLI error.
 
 The Diagnostics window supports severity filters, clear, copy, and auto-scroll. Diagnostic messages also print to the terminal with timestamps when launched with `py` or `python`. A `pythonw` launch has no terminal output. Logs may contain CLI output and error details; review them before sharing.
 
@@ -78,7 +106,7 @@ The diagnostics rely on the built-in `Get-NetAdapter`, `Get-NetIPAddress`, and `
 
 ## CLI compatibility and troubleshooting
 
-This project was developed in a Linux workspace with no local Windows WARP installation. The CLI and GUI have **not** been tested against a real Windows WARP installation. At startup the app locates `warp-cli.exe` on PATH or under the standard Cloudflare WARP Program Files directory, runs `--help`, and only uses `status`, `connect`, and `disconnect` if their names appear in the command list. It accepts an explicit `Status: Connected` or `Status update: Connected` line as connected; different help formats, localized output, interactive prompts, or status formats will fail closed as unknown. Inspect the displayed help and status output and adapt `warp.py` for the actual installed version if necessary. Commands time out after 15 seconds; initial service setup should be done in the official client. The program does not automatically discover a CLI after startup; restart it after installing WARP.
+This project was originally developed in a Linux workspace without a local Windows WARP installation. The GUI and the one-click mode switch have **not** been tested end-to-end against a real Windows WARP installation. At startup the app locates `warp-cli.exe` on PATH or under the standard Cloudflare WARP Program Files directory, runs `--help`, and only uses `status`, `connect`, and `disconnect` if their names appear in the command list. The proxy-only action additionally uses `mode` (current builds) or `set-mode` (older builds) only when the CLI advertises one of them. It accepts an explicit `Status: Connected` or `Status update: Connected` line as connected; different help formats, localized output, interactive prompts, or status formats will fail closed as unknown. Inspect the displayed help and status output and adapt `warp.py` for the actual installed version if necessary. Commands time out after 15 seconds; initial service setup should be done in the official client. The program does not automatically discover a CLI after startup; restart it after installing WARP.
 
 * **CLI not found / command not advertised:** verify the installation and run `warp-cli.exe --help` manually; check service and enrollment using the official client.
 * **Status unknown:** inspect Diagnostics and compare the CLI output with the conservative parser. Do not treat unknown as connected.
@@ -86,6 +114,7 @@ This project was developed in a Linux workspace with no local Windows WARP insta
 * **Application does not use proxy:** check its own settings and proxy-environment support. HTTPS_PROXY should still point to an `http://` proxy, as the application establishes the HTTPS tunnel via CONNECT.
 * **Proxy errors / timeouts:** inspect Diagnostics, name resolution, destination reachability and WARP policy. Request-header timeout is 30 seconds and idle tunnel/response timeout is 120 seconds. No proxy authentication is supported.
 * **SOCKS5 upstream fails:** a 502 means this app could not use the configured upstream and did not fall back to a direct connection. Confirm WARP is connected in Local proxy mode and its SOCKS5 listener is reachable. Check the port with `warp-cli settings list`, then test it with `curl --socks5-hostname 127.0.0.1:40000 https://api.ipify.org`.
+* **Proxy-only WARP switch fails:** the installed CLI may not advertise `mode` or `set-mode`, the WARP mode may be locked by administrator policy, or the reconnect timed out. The app restores the previous mode and writes the CLI error to Diagnostics. Set the mode manually or ask your WARP administrator.
 
 ## Protocol scope
 
@@ -93,4 +122,4 @@ HTTP/1.0 and HTTP/1.1 absolute-form `http://` requests and CONNECT tunnels are s
 
 ## Project layout and testing
 
-`warp.py`: CLI discovery and status; `ip_diagnostics.py`: interface-bound IP checks and adapter discovery; `connection_monitor.py`: disconnection response; `proxy.py`: asyncio networking; `socks5.py`: optional SOCKS5 upstream client and URL validation; `launcher.py`: child environment; `config.py`: configuration; `app.py`: Tkinter UI; `tests/`: standard-library unit and loopback integration tests. The tests simulate WARP status and use loopback HTTP/CONNECT and SOCKS5 servers; they do not test real WARP, Windows routes, GUI behavior or leak prevention.
+`warp.py`: CLI discovery, status, and mode switching; `ip_diagnostics.py`: interface-bound IP checks and adapter discovery; `connection_monitor.py`: disconnection response; `proxy.py`: asyncio networking; `socks5.py`: optional SOCKS5 upstream client and URL validation; `launcher.py`: child environment; `config.py`: configuration; `app.py`: Tkinter UI; `tests/`: standard-library unit and loopback integration tests. The tests simulate WARP status and use loopback HTTP/CONNECT and SOCKS5 servers; they do not test real WARP, Windows routes, GUI behavior or leak prevention.

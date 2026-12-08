@@ -15,7 +15,17 @@ class ConfigTests(unittest.TestCase):
         return path
 
     def test_upstream_is_opt_in(self):
-        self.assertEqual(load(self.write("{}"))["upstream_socks5"], "")
+        config = load(self.write("{}"))
+        self.assertEqual(config["upstream_socks5"], "")
+        self.assertEqual(config["warp_proxy_port"], 40000)
+
+    def test_warp_proxy_port(self):
+        self.assertEqual(load(self.write('{"warp_proxy_port": 40001}'))["warp_proxy_port"], 40001)
+        for value in (0, 65536, "40000", None, True):
+            with self.subTest(value=value):
+                path = self.write(json.dumps({"warp_proxy_port": value}))
+                with self.assertRaises(ValueError):
+                    load(path)
 
     def test_valid_upstream(self):
         path = self.write(json.dumps({"upstream_socks5": "  socks5://127.0.0.1:40000  "}))

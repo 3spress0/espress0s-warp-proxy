@@ -22,7 +22,7 @@ from ip_diagnostics import warp_adapter, fetch_ip, fetch_ip_via_proxy, ipv6_pref
 from proxy import LocalProxy
 from warp import Warp, describe_mode, mode_is_local_proxy, mode_routes_traffic
 
-APP_VERSION = "2.4.0"
+APP_VERSION = "2.5.0"
 
 #colours
 BG = "#101615"
@@ -967,12 +967,11 @@ def apply_state():
     if busy and current_status in ("connected", "disconnected", "unknown", "error"):
         text, color = "Working\u2026", AMBER
     status_label.config(text=text, fg=color)
-    if running:
-        info1.config(text="127.0.0.1:" + str(proxy_port))
-    elif warp.path is None and cli_lock is not None:
+    if warp.path is None and cli_lock is not None:
         info1.config(text="warp-cli not found")
+        info1.pack(before=info2)
     else:
-        info1.config(text="Proxy off")
+        info1.pack_forget()
     if not running:
         info2.config(text="")
     if warp_mode and connected and mode_is_local_proxy(warp_mode):
@@ -992,9 +991,8 @@ def apply_state():
     info3.config(text=text, fg=color)
     proxy_switch.set("on" if running else "off", dim=not connected and not running)
     card.itemconfig(card_sub, text=("Listening on 127.0.0.1:" + str(proxy_port)) if running
-                    else ("Off  \u2022  port " + str(port_value)) if connected else "Needs WARP connected",
+                    else "Off" if connected else "Needs WARP connected",
                     fill=GREEN if running else MUTED)
-    port_pill.config(text="Port " + str(port_value) + "  \u25be")
 
 def update_ui():
     global current_status, proxy_port, proxy_since, active_connections, warp_command_busy, warp_mode, tick
@@ -1131,9 +1129,6 @@ top.pack(fill="x")
 top.columnconfigure(0, weight=1, uniform="top")
 top.columnconfigure(1, weight=0)
 top.columnconfigure(2, weight=1, uniform="top")
-port_pill = tk.Label(top, text="", bg=BG, fg=TEXT, font=("Segoe UI", 10, "bold"), cursor="hand2", padx=12, pady=6)
-port_pill.grid(row=0, column=1)
-port_pill.bind("<Button-1>", lambda e: open_port_dialog())
 menu_button = tk.Label(top, text="\u22ee", bg=BG, fg=TEXT, font=("Segoe UI", 16, "bold"), cursor="hand2", padx=8)
 menu_button.grid(row=0, column=2, sticky="e")
 
@@ -1162,6 +1157,7 @@ def show_menu(_event=None):
     running = proxy_port is not None
     warp_ready = warp.path is not None and not warp_command_busy and current_status not in ("connecting", "disconnecting")
     items = [("Launch app\u2026", open_launcher, running), ("Copy proxy URL", copy_url, running),
+             ("Port: " + str(port_value) + "\u2026", open_port_dialog, True),
              ("Copy PowerShell env", copy_env, running),
              ("Close apps with proxy: " + ("On" if close_launched_apps else "Off"), toggle_close_launched, True), None,
              ("Restore full-tunnel WARP" if warp_mode and mode_is_local_proxy(warp_mode) else "Use proxy-only WARP",

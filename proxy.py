@@ -18,7 +18,8 @@ def authority(value, default_port):
         raise ProxyError(400, "Invalid authority")
     try:
         parsed = urlsplit("//"+value)
-        host, port = parsed.hostname, parsed.port or default_port
+        host = parsed.hostname
+        port = parsed.port if parsed.port is not None else default_port
         if not host or not 1 <= port <= 65535:
             raise ValueError()
         return host, port

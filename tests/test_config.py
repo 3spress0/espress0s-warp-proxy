@@ -28,6 +28,13 @@ class ConfigTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     load(path)
 
+    def test_top_level_must_be_object(self):
+        for value in ("null", "42", '"text"', "[]", '[["port", 9090]]', "true"):
+            with self.subTest(value=value):
+                path = self.write(value)
+                with self.assertRaises(ValueError):
+                    load(path)
+
 
 if __name__ == "__main__":
     unittest.main()

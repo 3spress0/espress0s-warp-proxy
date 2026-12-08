@@ -881,6 +881,7 @@ def update_ui():
                 checked_text.set(value["time"] or "No successful check")
                 comparison_text.set(value["comparison"])
             elif kind == "ips_clear":
+                ip_error_text.set("")
                 for var in (ipv4_text, ipv6_text, prefix_text, adapter_text, path_text):
                     var.set("Not connected")
                 comparison_text.set("Waiting for a new connection")

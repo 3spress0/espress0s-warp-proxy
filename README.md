@@ -51,11 +51,11 @@ Use another Python version (`py -3.13`, for example) if necessary. Optionally co
 Install PyInstaller and build from the project folder. The theme and icons must be bundled:
 
 ```powershell
-py -3.14 -m pip install pyinstaller
-py -3.14 -m PyInstaller --clean --noconfirm --onefile --windowed --name "Espress0-WARP-Proxy" --icon "assets\icon.ico" --add-data "assets;assets" --add-data "vendor\azure;vendor\azure" app.py
+py -3.12 -m pip install pyinstaller
+py -3.12 -m PyInstaller --clean --noconfirm --onefile --windowed --name "Espress0-WARP-Proxy" --icon "assets\icon.ico" --add-data "assets;assets" --add-data "vendor\azure;vendor\azure" app.py
 ```
 
-The executable is created in `dist`. Remove `--windowed` if terminal logging is needed. This build has not been tested on Windows or Python 3.14.
+The executable is created in `dist`. Remove `--windowed` if terminal logging is needed. Build with Python 3.12: its Tk 8.6 runtime matches the bundled Azure theme. Python builds that load Tk 9 fail at startup with a `version conflict for package "Tk"` error.
 
 ## Usage
 

@@ -24,7 +24,7 @@ jobs:
       - name: Build executable
         shell: pwsh
         run: |
-          python -m PyInstaller --clean --noconfirm --onefile --windowed --name "Espress0-WARP-Proxy" --icon "assets\icon.ico" --add-data "assets;assets" --add-data "vendor\azure;vendor\azure" app.py
+          python -m PyInstaller --clean --noconfirm --onefile --windowed --name "Espress0-WARP-Proxy" --icon "assets\icon.ico" --version-file "assets\version_info.txt" --add-data "assets;assets" --add-data "vendor\azure;vendor\azure" app.py
           $hash = (Get-FileHash "dist\Espress0-WARP-Proxy.exe" -Algorithm SHA256).Hash
           "$hash  Espress0-WARP-Proxy.exe`r`n" | Set-Content -NoNewline -Encoding ascii "dist\Espress0-WARP-Proxy.exe.sha256"
       - name: Publish release

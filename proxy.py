@@ -137,8 +137,10 @@ class LocalProxy:
         remote = None
         responded = False
         try:
-            if not await self.gate(): raise ProxyError(503, "WARP is not connected")
+            #Read the request before rejecting it: closing with unread inbound
+            #bytes makes Windows send a reset that can discard the 503 response.
             raw = await asyncio.wait_for(reader.readuntil(b'\r\n\r\n'), TIMEOUT)
+            if not await self.gate(): raise ProxyError(503, "WARP is not connected")
             method, host, port, request, length = parse_request(raw)
             if not await self.gate(): raise ProxyError(503, "WARP is not connected")
             remote_reader, remote = await asyncio.wait_for(self.open_remote(host, port), TIMEOUT)

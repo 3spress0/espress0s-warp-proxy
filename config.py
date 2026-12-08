@@ -1,12 +1,41 @@
 import json
+import os
+import sys
 from pathlib import Path
 
 from socks5 import parse_url
 
+DEFAULTS = {"port": 8080, "poll_seconds": 2, "command": "", "upstream_socks5": "", "warp_proxy_port": 40000}
+APP_DIR = "Espress0-WARP-Proxy"
 
-def load(path="config.json"):
-    result = {"port": 8080, "poll_seconds": 2, "command": "", "upstream_socks5": "", "warp_proxy_port": 40000}
-    p = Path(path)
+
+def user_config_dir():
+    if sys.platform == "win32" and os.environ.get("APPDATA"):
+        return Path(os.environ["APPDATA"]) / APP_DIR
+    return Path.home() / ".espress0-warp-proxy"
+
+
+def resolve_config_path():
+    # Explicit override for tests and portable setups.
+    override = os.environ.get("ESPRESS0_WARP_PROXY_CONFIG")
+    if override:
+        return Path(override).expanduser()
+    cwd = Path.cwd() / "config.json"
+    if cwd.is_file():
+        return cwd
+    if getattr(sys, "frozen", False):
+        # Portable mode: a config.json next to the executable wins, otherwise
+        # use per-user settings so shortcuts and autostart always find it.
+        beside = Path(sys.executable).resolve().parent / "config.json"
+        if beside.is_file():
+            return beside
+        return user_config_dir() / "config.json"
+    return cwd
+
+
+def load(path=None):
+    result = dict(DEFAULTS)
+    p = Path(path) if path is not None else resolve_config_path()
     if p.exists():
         data = json.loads(p.read_text(encoding="utf-8"))
         if not isinstance(data, dict): raise ValueError("config must be a JSON object")
@@ -19,3 +48,13 @@ def load(path="config.json"):
     result["upstream_socks5"] = result["upstream_socks5"].strip()
     parse_url(result["upstream_socks5"])  # raises ValueError for invalid upstream settings
     return result
+
+
+def save(config, path=None):
+    p = Path(path) if path is not None else resolve_config_path()
+    data = {key: config[key] for key in DEFAULTS}
+    p.parent.mkdir(parents=True, exist_ok=True)
+    temp = p.with_name(p.name + ".tmp")
+    temp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    os.replace(temp, p)  # atomic, so a crash cannot leave a half-written config
+    return p

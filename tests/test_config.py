@@ -1,9 +1,11 @@
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
-from config import load
+from config import load, resolve_config_path, save
 
 
 class ConfigTests(unittest.TestCase):
@@ -44,6 +46,51 @@ class ConfigTests(unittest.TestCase):
                 path = self.write(value)
                 with self.assertRaises(ValueError):
                     load(path)
+
+
+class ConfigSaveTests(unittest.TestCase):
+    def write(self, text):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        path = Path(directory.name) / "config.json"
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def temp_path(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        return Path(directory.name) / "nested" / "config.json"
+
+    def test_save_round_trip(self):
+        path = self.temp_path()
+        config = load(path)
+        config.update(port=9090, command="example.exe", upstream_socks5="socks5h://127.0.0.1:40000")
+        saved = save(config, path)
+        self.assertEqual(saved, path)
+        self.assertTrue(path.is_file())
+        self.assertEqual(load(path), config)
+
+    def test_save_writes_only_known_keys(self):
+        path = self.temp_path()
+        config = load(path)
+        config["unexpected"] = "ignored"
+        save(config, path)
+        self.assertNotIn("unexpected", json.loads(path.read_text(encoding="utf-8")))
+
+    def test_save_does_not_leave_a_temp_file(self):
+        path = self.temp_path()
+        save(load(path), path)
+        self.assertEqual([p.name for p in path.parent.iterdir()], ["config.json"])
+
+    def test_explicit_path_override(self):
+        path = self.temp_path()
+        with patch.dict(os.environ, {"ESPRESS0_WARP_PROXY_CONFIG": str(path)}):
+            self.assertEqual(resolve_config_path(), path)
+
+    def test_working_directory_config_wins(self):
+        path = self.write("{}")
+        with patch.dict(os.environ, {"ESPRESS0_WARP_PROXY_CONFIG": ""}), patch("config.Path.cwd", return_value=path.parent):
+            self.assertEqual(resolve_config_path(), path)
 
 
 if __name__ == "__main__":

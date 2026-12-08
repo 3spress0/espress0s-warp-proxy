@@ -26,13 +26,15 @@ class CliTests(unittest.TestCase):
     def test_child_environment(self):
         inherited = {'NO_PROXY': '*', 'no_proxy': 'example.com', 'ALL_PROXY': 'socks5://upstream:1080', 'all_proxy': 'http://upstream:3128'}
         with patch.dict(os.environ, inherited, clear=True), patch('launcher.subprocess.Popen') as popen:
+            before = {key: os.environ.get(key) for key in ('NO_PROXY', 'no_proxy')}
             launch('example --flag', 8087)
             env = popen.call_args.kwargs['env']
             for key in ('HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy'):
                 self.assertEqual(env[key], 'http://127.0.0.1:8087')
             self.assertNotIn('NO_PROXY', env)
             self.assertNotIn('no_proxy', env)
-            self.assertEqual(os.environ['NO_PROXY'], '*')
+            for key, value in before.items():
+                self.assertEqual(os.environ.get(key), value)
             self.assertFalse(popen.call_args.kwargs['shell'])
 
 

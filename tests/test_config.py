@@ -1,0 +1,33 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from config import load
+
+
+class ConfigTests(unittest.TestCase):
+    def write(self, text):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        path = Path(directory.name) / "config.json"
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def test_upstream_is_opt_in(self):
+        self.assertEqual(load(self.write("{}"))["upstream_socks5"], "")
+
+    def test_valid_upstream(self):
+        path = self.write(json.dumps({"upstream_socks5": "  socks5://127.0.0.1:40000  "}))
+        self.assertEqual(load(path)["upstream_socks5"], "socks5://127.0.0.1:40000")
+
+    def test_invalid_upstream(self):
+        for value in ("127.0.0.1:40000", "http://127.0.0.1:40000", "socks5://127.0.0.1:bad", 40000):
+            with self.subTest(value=value):
+                path = self.write(json.dumps({"upstream_socks5": value}))
+                with self.assertRaises(ValueError):
+                    load(path)
+
+
+if __name__ == "__main__":
+    unittest.main()

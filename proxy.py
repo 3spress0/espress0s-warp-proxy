@@ -1,6 +1,8 @@
 import asyncio
 from urllib.parse import urlsplit
 
+import socks5
+
 HEADER_LIMIT = 65536
 TIMEOUT = 30
 IDLE_TIMEOUT = 120
@@ -78,12 +80,22 @@ def parse_request(data):
 
 
 class LocalProxy:
-    def __init__(self, gate, log=print):
+    def __init__(self, gate, log=print, upstream=""):
         self.gate, self.log = gate, log
+        self.upstream = socks5.parse_url(upstream)
         self.server = None
         self.lifecycle_lock = asyncio.Lock()
         self.tasks = set()
         self.writers = set()
+
+    async def open_remote(self, host, port):
+        if not self.upstream:
+            return await asyncio.open_connection(host, port)
+        try:
+            return await socks5.connect(self.upstream, host, port)
+        except socks5.Socks5Error as error:
+            self.log("SOCKS5 upstream error: " + str(error))
+            raise ProxyError(502, "SOCKS5 upstream failed") from error
 
     async def start(self, host, port):
         async with self.lifecycle_lock:
@@ -128,7 +140,7 @@ class LocalProxy:
             raw = await asyncio.wait_for(reader.readuntil(b'\r\n\r\n'), TIMEOUT)
             method, host, port, request, length = parse_request(raw)
             if not await self.gate(): raise ProxyError(503, "WARP is not connected")
-            remote_reader, remote = await asyncio.wait_for(asyncio.open_connection(host, port), TIMEOUT)
+            remote_reader, remote = await asyncio.wait_for(self.open_remote(host, port), TIMEOUT)
             self.writers.add(remote)
             # Recheck after DNS and connect, before sending request data.
             if not await self.gate(): raise ProxyError(503, "WARP is not connected")

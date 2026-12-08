@@ -19,21 +19,34 @@ def parse_status(text):
 
 
 # Service modes as printed by `warp-cli settings`, per Cloudflare's WARP mode docs.
+# Current CLI names are lowercase; older builds used the CamelCase names.
 MODE_LABELS = {
+    "warp": "Traffic and DNS",
+    "warp+doh": "Traffic and DoH",
+    "warp+dot": "Traffic and DoT",
+    "tunnel_only": "Traffic only",
     "warpwithdnsoverhttps": "Traffic and DNS",
-    "dnsoverhttps": "DNS only",
     "tunnelonly": "Traffic only",
+    "doh": "DNS only (DoH)",
+    "dot": "DNS only (DoT)",
+    "dnsoverhttps": "DNS only",
+    "proxy": "Local proxy",
     "warpproxy": "Local proxy",
     "postureonly": "Posture only",
 }
-ROUTING_MODES = {"warpwithdnsoverhttps", "tunnelonly"}  # modes that tunnel normal traffic
-NON_ROUTING_MODES = {"dnsoverhttps", "warpproxy", "postureonly"}
+ROUTING_MODES = {"warp", "warp+doh", "warp+dot", "tunnel_only", "warpwithdnsoverhttps", "tunnelonly"}
+NON_ROUTING_MODES = {"doh", "dot", "dnsoverhttps", "proxy", "warpproxy", "postureonly"}
+LOCAL_PROXY_MODES = {"proxy", "warpproxy"}
 
 
 def parse_mode(text):
     # e.g. "(network policy) Mode: WarpWithDnsOverHttps"; None when the field is absent.
-    match = re.search(r"^[ \t]*(?:\([^)\r\n]*\)[ \t]*)?Mode[ \t]*:[ \t]*([A-Za-z]+)", text, re.I | re.M)
+    match = re.search(r"^[ \t]*(?:\([^)\r\n]*\)[ \t]*)?Mode[ \t]*:[ \t]*([A-Za-z0-9_+-]+)", text, re.I | re.M)
     return match.group(1) if match else None
+
+
+def mode_is_local_proxy(mode):
+    return bool(mode) and mode.lower() in LOCAL_PROXY_MODES
 
 
 def describe_mode(mode):

@@ -18,11 +18,11 @@ from banner import print_banner
 from config import load
 from launcher import launch
 from connection_monitor import check_and_stop
-from ip_diagnostics import warp_adapter, fetch_ip, ipv6_prefix, compare_addresses
+from ip_diagnostics import warp_adapter, fetch_ip, fetch_ip_via_proxy, ipv6_prefix, compare_addresses
 from proxy import LocalProxy
-from warp import Warp, describe_mode, mode_routes_traffic
+from warp import Warp, describe_mode, mode_is_local_proxy, mode_routes_traffic
 
-APP_VERSION = "2.1.0"
+APP_VERSION = "2.3.0"
 
 #colours
 BG = "#101615"
@@ -41,7 +41,7 @@ try:
     config = load()
     config_error = None
 except (ValueError, OSError) as error:
-    config = {"port": 8080, "poll_seconds": 2, "command": ""}
+    config = {"port": 8080, "poll_seconds": 2, "command": "", "upstream_socks5": ""}
     config_error = str(error)
 
 events = queue.Queue()
@@ -56,6 +56,7 @@ connection_epoch = 0
 session_ips = {"ipv4": None, "ipv6": None}
 previous_ips = None
 ip_pending = False
+suppress_ip_refresh = False
 last_ip_success = None
 current_status = "unknown"
 proxy_port = None
@@ -126,7 +127,8 @@ async def check_warp():
         log("WARP status: " + detail)
         if status == "connected":
             connection_epoch += 1
-            asyncio.create_task(refresh_ips())
+            if not suppress_ip_refresh:
+                asyncio.create_task(refresh_ips())
     return status == "connected"
 
 
@@ -141,7 +143,12 @@ async def refresh_mode():
     if mode != warp_mode:
         warp_mode = mode
         if mode and mode_routes_traffic(mode) is False:
-            log("WARP is in " + describe_mode(mode) + " mode (" + mode + "): traffic from this app's proxy is not routed through WARP.")
+            if proxy.upstream and mode_is_local_proxy(mode):
+                log("WARP is in " + describe_mode(mode) + " mode (" + mode + "): proxy traffic uses the configured SOCKS5 upstream.")
+            else:
+                log("WARP is in " + describe_mode(mode) + " mode (" + mode + "): traffic from this app's proxy is not routed through WARP.")
+        elif mode and proxy.upstream and mode_routes_traffic(mode) is True:
+            log("WARP is in " + describe_mode(mode) + " mode (" + mode + "): the configured SOCKS5 upstream may not be available.")
         elif mode:
             log("WARP mode: " + describe_mode(mode) + " (" + mode + ")")
     events.put(("mode", mode))
@@ -163,11 +170,24 @@ async def refresh_ips():
         events.put(("ip_busy", True))
         try:
             await refresh_mode()
-            adapter = await asyncio.to_thread(warp_adapter)
+            via_proxy = bool(proxy.upstream and warp_mode and mode_is_local_proxy(warp_mode))
+            if via_proxy and proxy.server is None:
+                raise RuntimeError("Start the local proxy to check the WARP egress IP in Local proxy mode.")
+            if via_proxy:
+                port = proxy.server.sockets[0].getsockname()[1]
+                adapter = {"name": "local proxy", "ipv6": []}
+                path = "Local proxy 127.0.0.1:" + str(port)
+                tasks = [asyncio.to_thread(fetch_ip_via_proxy, "127.0.0.1", port, socket.AF_INET),
+                         asyncio.to_thread(fetch_ip_via_proxy, "127.0.0.1", port, socket.AF_INET6)]
+            else:
+                if proxy.upstream and warp_mode and mode_routes_traffic(warp_mode) is False:
+                    raise RuntimeError("IP checks need a WARP tunnel adapter; WARP is in " + describe_mode(warp_mode) + " mode.")
+                adapter = await asyncio.to_thread(warp_adapter)
+                path = "WARP adapter " + str(adapter["name"])
+                tasks = [asyncio.to_thread(fetch_ip, socket.AF_INET, adapter["index"]),
+                         asyncio.to_thread(fetch_ip, socket.AF_INET6, adapter["index"])]
             if not await check_warp() or epoch != connection_epoch:
                 raise RuntimeError("WARP changed while inspecting the adapter")
-            tasks = [asyncio.to_thread(fetch_ip, socket.AF_INET, adapter["index"]),
-                     asyncio.to_thread(fetch_ip, socket.AF_INET6, adapter["index"])]
             result4, result6 = await asyncio.gather(*tasks, return_exceptions=True)
             if not await check_warp() or epoch != connection_epoch:
                 raise RuntimeError("WARP changed during the IP check; results discarded")
@@ -188,9 +208,10 @@ async def refresh_ips():
                 comparison += "  |  IPv6: " + compare_addresses(previous_ips["ipv6"], results["ipv6"])
             events.put(("ips", {"ipv4": results["ipv4"], "ipv6": results["ipv6"],
                                 "prefix": ipv6_prefix(results["ipv6"]) if results["ipv6"] else None,
-                                "adapter": ", ".join(adapter["ipv6"]) or "Unavailable",
+                                "adapter": ", ".join(adapter["ipv6"]) or ("Not inspected" if via_proxy else "Unavailable"),
+                                "path": path,
                                 "time": last_check, "comparison": comparison}))
-            log("IP check finished on adapter " + str(adapter["name"]) + ".")
+            log("IP check finished " + ("through the local proxy." if via_proxy else "on adapter " + str(adapter["name"]) + "."))
         except Exception as error:
             log("IP check failed: " + str(error))
             events.put(("ip_error", str(error)))
@@ -206,7 +227,7 @@ def refresh_button():
     submit(refresh_ips())
 
 
-proxy = LocalProxy(check_warp, log)
+proxy = LocalProxy(check_warp, log, upstream=config["upstream_socks5"])
 
 async def initialize():
     global cli_lock, operation_lock, ip_lock
@@ -220,6 +241,9 @@ async def initialize():
         log("CLI help:\n" + warp.discovery)
     except Exception as error:
         log("CLI discovery failed: " + str(error))
+
+    if proxy.upstream:
+        log("SOCKS5 upstream enabled: socks5://" + proxy.upstream[0] + ":" + str(proxy.upstream[1]))
 
     while True:
         await check_and_stop(check_warp, proxy, stop_proxy, log)
@@ -250,11 +274,66 @@ async def warp_action(command):
 
 
 
+async def wait_for_status(expected, timeout):
+    deadline = loop.time() + timeout
+    while loop.time() < deadline:
+        await check_warp()
+        if warp_status == expected:
+            return True
+        await asyncio.sleep(0.5)
+    return False
+
+
+async def reconnect_action():
+    # Disconnect -> wait -> connect -> wait -> restart the proxy -> check the new egress IP.
+    global suppress_ip_refresh
+    if cli_lock is None or operation_lock is None:
+        log("WARP discovery is not ready yet")
+        return
+    if operation_lock.locked():
+        log("A WARP command is already in progress")
+        events.put(("toast", "WARP is busy"))
+        return
+    async with operation_lock:
+        suppress_ip_refresh = True
+        events.put(("warp_busy", True))
+        proxy_was_running = proxy.server is not None
+        proxy_was_port = proxy.server.sockets[0].getsockname()[1] if proxy_was_running else None
+        try:
+            if proxy_was_running:
+                await stop_proxy()
+            if await check_warp():
+                log("Reconnecting WARP to request a new egress IP.")
+                async with cli_lock:
+                    result = await asyncio.to_thread(warp.invoke, "disconnect")
+                log("WARP disconnect: " + result)
+                if not await wait_for_status("disconnected", 45):
+                    raise RuntimeError("WARP did not report disconnected within 45 seconds")
+            async with cli_lock:
+                result = await asyncio.to_thread(warp.invoke, "connect")
+            log("WARP connect: " + result)
+            if not await wait_for_status("connected", 60):
+                raise RuntimeError("WARP did not report connected within 60 seconds")
+            if proxy_was_running and proxy_was_port is not None:
+                await start_proxy(proxy_was_port)
+                if proxy.server is None:
+                    raise RuntimeError("The local proxy did not restart")
+            events.put(("toast", "Reconnected"))
+        except Exception as error:
+            log("Reconnect failed: " + str(error))
+            events.put(("toast", "Reconnect failed - see diagnostics"))
+        finally:
+            suppress_ip_refresh = False
+            events.put(("warp_busy", False))
+    await refresh_ips()
+
+
 async def start_proxy(port):
     try:
         host, actual_port = await proxy.start("127.0.0.1", port)
         events.put(("proxy", actual_port))
-        log("Proxy started at http://" + host + ":" + str(actual_port))
+        via = (" via SOCKS5 " + proxy.upstream[0] + ":" + str(proxy.upstream[1])) if proxy.upstream else ""
+        log("Proxy started at http://" + host + ":" + str(actual_port) + via)
     except Exception as error:
         log("Could not start proxy: " + str(error))
         events.put(("toast", "Could not start proxy"))
@@ -479,10 +558,11 @@ def set_ip_busy(busy):
     global ip_busy_state
     ip_busy_state = busy
     refresh_ip_button.state(["disabled"] if busy else ["!disabled"])
+    reconnect_ip_button.state(["disabled"] if busy else ["!disabled"])
     refresh_ip_button.config(text="Checking\u2026" if busy else "Check IPs", style="TButton" if busy else "Accent.TButton")
     if busy:
         ip_error_text.set("")
-        for var in (ipv4_text, ipv6_text, prefix_text, adapter_text):
+        for var in (ipv4_text, ipv6_text, prefix_text, adapter_text, path_text):
             var.set("Checking\u2026")
         if spin_job is None:
             spin_tick()
@@ -511,6 +591,13 @@ def warp_toggle():
             submit(warp_action("disconnect"))
     else:
         submit(warp_action("connect"))
+
+def reconnect_toggle():
+    if warp_command_busy or current_status in ("connecting", "disconnecting"):
+        toast("WARP is busy")
+        return
+    if confirm_close_connections("Reconnect WARP"):
+        submit(reconnect_action())
 
 def proxy_toggle():
     if proxy_port is not None:
@@ -620,6 +707,7 @@ def open_about():
         f"Espress0's WARP Proxy  v{APP_VERSION}\n\n"
         "Not a kill switch: WARP can drop between status checks and traffic can leak.\n\n"
         "'Connected' or an IP check does not prove a destination or DNS lookup uses WARP.\n\n"
+        "Reconnecting does not guarantee a different egress IP.\n\n"
         "The proxy is unauthenticated on localhost; other local programs can use it.\n\n"
         "Apps can ignore proxy settings and connect directly."))
 
@@ -745,7 +833,12 @@ def apply_state():
     if not running:
         info2.config(text="")
     if warp_mode and connected and mode_routes_traffic(warp_mode) is False:
-        info3.config(text=describe_mode(warp_mode) + " mode \u2022 traffic not tunnelled")
+        if proxy.upstream and mode_is_local_proxy(warp_mode):
+            info3.config(text=describe_mode(warp_mode) + " mode \u2022 proxy via SOCKS5")
+        else:
+            info3.config(text=describe_mode(warp_mode) + " mode \u2022 traffic not tunnelled")
+    elif warp_mode and connected and proxy.upstream and mode_routes_traffic(warp_mode) is True:
+        info3.config(text=describe_mode(warp_mode) + " mode \u2022 SOCKS5 upstream may be unavailable")
     else:
         info3.config(text="")
     proxy_switch.set("on" if running else "off", dim=not connected and not running)
@@ -784,10 +877,11 @@ def update_ui():
                 ipv6_text.set(value["ipv6"] or "Unavailable")
                 prefix_text.set(value["prefix"] or "Unavailable")
                 adapter_text.set(value["adapter"])
+                path_text.set(value["path"])
                 checked_text.set(value["time"] or "No successful check")
                 comparison_text.set(value["comparison"])
             elif kind == "ips_clear":
-                for var in (ipv4_text, ipv6_text, prefix_text, adapter_text):
+                for var in (ipv4_text, ipv6_text, prefix_text, adapter_text, path_text):
                     var.set("Not connected")
                 comparison_text.set("Waiting for a new connection")
             elif kind == "mode":
@@ -795,10 +889,10 @@ def update_ui():
                 mode_text.set((describe_mode(value) + " (" + value + ")") if value else "Unknown")
                 changed = True
             elif kind == "ip_error":
-                for var in (ipv4_text, ipv6_text, prefix_text, adapter_text):
+                for var in (ipv4_text, ipv6_text, prefix_text, adapter_text, path_text):
                     var.set("Unavailable")
                 comparison_text.set("\u2014")
-                if warp_mode and mode_routes_traffic(warp_mode) is False:
+                if warp_mode and mode_routes_traffic(warp_mode) is False and not (proxy.upstream and mode_is_local_proxy(warp_mode)):
                     value = ("WARP is in " + describe_mode(warp_mode) + " mode, which has no tunnel adapter to inspect. "
                              "Traffic is only routed through WARP in Traffic and DNS or Traffic only mode.")
                 ip_error_text.set(value)
@@ -872,6 +966,7 @@ ipv4_text = tk.StringVar(value="Not checked")
 ipv6_text = tk.StringVar(value="Not checked")
 prefix_text = tk.StringVar(value="Not checked")
 adapter_text = tk.StringVar(value="Not checked")
+path_text = tk.StringVar(value="Not checked")
 checked_text = tk.StringVar(value="Never")
 comparison_text = tk.StringVar(value="No prior connection to compare")
 ip_error_text = tk.StringVar(value="")
@@ -915,10 +1010,12 @@ def show_menu(_event=None):
         close_menu()
         return
     running = proxy_port is not None
+    warp_ready = warp.path is not None and not warp_command_busy and current_status not in ("connecting", "disconnecting")
     items = [("Launch app\u2026", open_launcher, running), ("Copy proxy URL", copy_url, running),
              ("Copy PowerShell env", copy_env, running),
              ("Close apps with proxy: " + ("On" if close_launched_apps else "Off"), toggle_close_launched, True), None,
-             ("WARP IP details", lambda: open_window(ip_win), True), ("Diagnostics", open_diagnostics, True),
+             ("WARP IP details", lambda: open_window(ip_win), True), ("Reconnect & check IP", reconnect_toggle, warp_ready),
+             ("Diagnostics", open_diagnostics, True),
              ("About & limits", open_about, True), None, ("Quit", close_app, True)]
     width, row, sep, pad = 224, 34, 11, 8
     height = pad * 2 + sum(sep if item is None else row for item in items)
@@ -1032,13 +1129,15 @@ ip_head.pack(fill="x", pady=(0, 12))
 tk.Label(ip_head, text="WARP IP details", bg=BG, fg=TEXT, font=("Segoe UI", 13, "bold")).pack(side="left")
 refresh_ip_button = ttk.Button(ip_head, text="Check IPs", style="Accent.TButton", command=refresh_button, width=11)
 refresh_ip_button.pack(side="right")
+reconnect_ip_button = ttk.Button(ip_head, text="Reconnect & check", command=reconnect_toggle, width=17)
+reconnect_ip_button.pack(side="right", padx=(0, 8))
 spinner_blank = tk.PhotoImage(width=26, height=26)
 ip_spinner = tk.Label(ip_head, image=spinner_blank, bg=BG, borderwidth=0)
 ip_spinner.pack(side="right", padx=(0, 12))
 ip_grid = tk.Frame(ip_inner, bg=BG)
 ip_grid.pack(fill="x")
 ip_grid.columnconfigure(1, weight=1)
-for row, (title, variable) in enumerate((("WARP mode", mode_text), ("Public IPv4", ipv4_text), ("Public IPv6", ipv6_text),
+for row, (title, variable) in enumerate((("WARP mode", mode_text), ("Check path", path_text), ("Public IPv4", ipv4_text), ("Public IPv6", ipv6_text),
                                          ("Public IPv6 /64", prefix_text), ("WARP adapter IPv6", adapter_text),
                                          ("Last successful", checked_text), ("After reconnect", comparison_text))):
     tk.Label(ip_grid, text=title, bg=BG, fg=MUTED, font=("Segoe UI", 9)).grid(row=row, column=0, sticky="nw", padx=(0, 14), pady=3)

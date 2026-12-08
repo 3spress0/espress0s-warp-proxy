@@ -111,6 +111,35 @@ def compare_addresses(before, after):
     return "Changed: " + before + " → " + after
 
 
+def fetch_ip_via_proxy(host, port, family):
+    # Egress check for proxy-only WARP: CONNECT through the local proxy, then TLS to ipify.
+    if family == socket.AF_INET:
+        target = "api.ipify.org"
+    elif family == socket.AF_INET6:
+        target = "api6.ipify.org"
+    else:
+        raise ValueError("Unsupported address family")
+    if not host or not 0 < port < 65536:
+        raise ValueError("Invalid local proxy address")
+    connection = http.client.HTTPSConnection(host, port, timeout=15, context=ssl.create_default_context())
+    try:
+        connection.set_tunnel(target, 443)
+        connection.request("GET", "/", headers={"Accept": "text/plain", "Connection": "close"})
+        response = connection.getresponse()
+        if response.status != 200:
+            raise RuntimeError("IP service returned HTTP " + str(response.status))
+        text = response.read(128).decode("ascii", "replace").strip()
+    except (OSError, ValueError, http.client.HTTPException) as error:
+        raise RuntimeError("Proxy IP check failed: " + str(error)) from error
+    finally:
+        connection.close()
+    ip = ipaddress.ip_address(text)
+    expected = 4 if family == socket.AF_INET else 6
+    if ip.version != expected or not ip.is_global:
+        raise ValueError("Service did not return a global IPv" + str(expected) + " address")
+    return str(ip)
+
+
 def fetch_ip(family, interface_index):
     if sys.platform != "win32":
         raise RuntimeError("Interface-bound IP checks require Windows")

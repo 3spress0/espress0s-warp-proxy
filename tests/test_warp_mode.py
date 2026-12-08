@@ -54,6 +54,27 @@ class SetModeTests(unittest.TestCase):
             self.assertEqual(client.set_mode("proxy"), "ok")
         run.assert_called_once_with("set-mode", "proxy")
 
+    def test_normalizes_settings_mode_names(self):
+        client = warp.Warp("cli.exe")
+        client.commands = {"mode"}
+        cases = {
+            "Warp": "warp", "WarpProxy": "proxy",
+            "WarpWithDnsOverHttps": "warp+doh", "WarpWithDnsOverTls": "warp+dot",
+            "TunnelOnly": "tunnel_only", "DnsOverHttps": "doh", "DnsOverTls": "dot",
+        }
+        for mode, expected in cases.items():
+            with self.subTest(mode=mode):
+                with patch.object(client, "run", return_value="ok") as run:
+                    self.assertEqual(client.set_mode(mode), "ok")
+                run.assert_called_once_with("mode", expected)
+
+    def test_normalizes_for_older_set_mode(self):
+        client = warp.Warp("cli.exe")
+        client.commands = {"set-mode"}
+        with patch.object(client, "run", return_value="ok") as run:
+            self.assertEqual(client.set_mode("Warp"), "ok")
+        run.assert_called_once_with("set-mode", "warp")
+
     def test_missing_mode_command(self):
         client = warp.Warp("cli.exe")
         client.commands = {"status"}

@@ -37,6 +37,16 @@ MODE_LABELS = {
 ROUTING_MODES = {"warp", "warp+doh", "warp+dot", "tunnel_only", "warpwithdnsoverhttps", "tunnelonly"}
 NON_ROUTING_MODES = {"doh", "dot", "dnsoverhttps", "proxy", "warpproxy", "postureonly"}
 LOCAL_PROXY_MODES = {"proxy", "warpproxy"}
+# `settings list` may print CamelCase names, but `mode`/`set-mode` take the
+# lowercase CLI values (for example `warp+doh`, not `WarpWithDnsOverHttps`).
+CLI_MODE_ALIASES = {
+    "warpproxy": "proxy",
+    "warpwithdnsoverhttps": "warp+doh",
+    "warpwithdnsovertls": "warp+dot",
+    "tunnelonly": "tunnel_only",
+    "dnsoverhttps": "doh",
+    "dnsovertls": "dot",
+}
 
 
 def parse_mode(text):
@@ -61,6 +71,11 @@ def mode_routes_traffic(mode):
     if key in NON_ROUTING_MODES:
         return False
     return None
+
+
+def cli_mode(mode):
+    key = mode.lower()
+    return CLI_MODE_ALIASES.get(key, key)
 
 
 def find_cli():
@@ -104,10 +119,11 @@ class Warp:
         # Current builds use `warp-cli mode <mode>`; older builds use `set-mode`.
         if not isinstance(mode, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_+-]*", mode):
             raise ValueError("Invalid WARP mode")
+        value = cli_mode(mode)
         if "mode" in self.commands:
-            return self.run("mode", mode)
+            return self.run("mode", value)
         if "set-mode" in self.commands:
-            return self.run("set-mode", mode)
+            return self.run("set-mode", value)
         raise RuntimeError("CLI help did not advertise 'mode' or 'set-mode'; cannot change the WARP mode.")
 
     def status(self):

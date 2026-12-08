@@ -1,7 +1,7 @@
 import asyncio
 import os
 import unittest
-from unittest.mock import patch, MagicMock
+from unittest.mock import patch
 from connection_monitor import check_and_stop
 from launcher import launch
 from proxy import LocalProxy
@@ -24,10 +24,11 @@ class CliTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'service error'): warp.invoke('connect')
 
     def test_child_environment(self):
-        with patch.dict(os.environ, {'NO_PROXY': '*', 'no_proxy': 'example.com'}, clear=True), patch('launcher.subprocess.Popen') as popen:
+        inherited = {'NO_PROXY': '*', 'no_proxy': 'example.com', 'ALL_PROXY': 'socks5://upstream:1080', 'all_proxy': 'http://upstream:3128'}
+        with patch.dict(os.environ, inherited, clear=True), patch('launcher.subprocess.Popen') as popen:
             launch('example --flag', 8087)
             env = popen.call_args.kwargs['env']
-            for key in ('HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy'):
+            for key in ('HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy'):
                 self.assertEqual(env[key], 'http://127.0.0.1:8087')
             self.assertNotIn('NO_PROXY', env)
             self.assertNotIn('no_proxy', env)

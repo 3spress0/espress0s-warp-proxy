@@ -18,6 +18,38 @@ def parse_status(text):
     return "unknown"
 
 
+# Service modes as printed by `warp-cli settings`, per Cloudflare's WARP mode docs.
+MODE_LABELS = {
+    "warpwithdnsoverhttps": "Traffic and DNS",
+    "dnsoverhttps": "DNS only",
+    "tunnelonly": "Traffic only",
+    "warpproxy": "Local proxy",
+    "postureonly": "Posture only",
+}
+ROUTING_MODES = {"warpwithdnsoverhttps", "tunnelonly"}  # modes that tunnel normal traffic
+NON_ROUTING_MODES = {"dnsoverhttps", "warpproxy", "postureonly"}
+
+
+def parse_mode(text):
+    # e.g. "(network policy) Mode: WarpWithDnsOverHttps"; None when the field is absent.
+    match = re.search(r"^[ \t]*(?:\([^)\r\n]*\)[ \t]*)?Mode[ \t]*:[ \t]*([A-Za-z]+)", text, re.I | re.M)
+    return match.group(1) if match else None
+
+
+def describe_mode(mode):
+    return MODE_LABELS.get(mode.lower(), mode)
+
+
+def mode_routes_traffic(mode):
+    # True / False for known modes, None when the mode is unrecognised.
+    key = mode.lower()
+    if key in ROUTING_MODES:
+        return True
+    if key in NON_ROUTING_MODES:
+        return False
+    return None
+
+
 def find_cli():
     candidates = [shutil.which("warp-cli.exe")]
     for var in ("ProgramFiles", "ProgramFiles(x86)"):
@@ -58,3 +90,12 @@ class Warp:
     def status(self):
         output = self.invoke("status")
         return parse_status(output), output
+
+    def service_mode(self):
+        if "settings" not in self.commands:
+            raise RuntimeError("CLI help did not advertise 'settings'; cannot read the WARP mode.")
+        try:
+            output = self.run("settings", "list")
+        except RuntimeError:
+            output = self.run("settings")  # older builds print settings without the list subcommand
+        return parse_mode(output)

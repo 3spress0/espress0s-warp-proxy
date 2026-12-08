@@ -1,5 +1,4 @@
 import asyncio
-import ipaddress
 from urllib.parse import urlsplit
 
 HEADER_LIMIT = 65536

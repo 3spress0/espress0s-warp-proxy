@@ -1,1 +1,2 @@
-customtkinter>=5.2.2,<6
+# No third-party packages are required: the app uses only the standard library (Tkinter ships with Python).
+# Install PyInstaller separately only if you want to build the executable.

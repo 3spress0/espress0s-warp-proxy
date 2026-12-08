@@ -11,13 +11,13 @@ import ssl
 import struct
 import subprocess
 import sys
- 
- 
+
+
 #Windows uses different byte order for these two Winsock options.
 IP_UNICAST_IF = 31
 IPV6_UNICAST_IF = 31
- 
- 
+
+
 def clean_error(text):
     #PowerShell reports errors as CLIXML when run non-interactively; pull out the readable message
     text = text or ""
@@ -28,8 +28,8 @@ def clean_error(text):
             return first.strip()
         return "PowerShell returned an unreadable error"
     return text.strip()[:600]
- 
- 
+
+
 def powershell(script):
     if sys.platform != "win32":
         raise RuntimeError("WARP adapter diagnostics require Windows")
@@ -48,8 +48,8 @@ def powershell(script):
     if result.returncode:
         raise RuntimeError(clean_error(result.stderr) or "PowerShell network query failed")
     return result.stdout.strip()
- 
- 
+
+
 def warp_adapter():
     # Never guess when more than one adapter matches.
     script = r'''
@@ -83,8 +83,8 @@ $ips = @(Get-NetIPAddress -InterfaceIndex $a.ifIndex -AddressFamily IPv6 -ErrorA
         return data
     except (ValueError, TypeError) as error:
         raise RuntimeError("Could not parse WARP adapter details: " + str(error)) from error
- 
- 
+
+
 def route_is_warp(address, interface_index):
     address = str(ipaddress.ip_address(address)) #not shell input
     script = """
@@ -97,20 +97,20 @@ if ($route.Count -ne 1) { throw 'Cannot identify a single best route' }
         return int(powershell(script)) == interface_index
     except ValueError as error:
         raise RuntimeError("Cannot parse Windows route result") from error
- 
- 
+
+
 def ipv6_prefix(address):
     return str(ipaddress.IPv6Network(str(ipaddress.IPv6Address(address)) + "/64", strict=False))
- 
- 
+
+
 def compare_addresses(before, after):
     if not before or not after:
         return "Not comparable (missing a successful check)"
     if before == after:
         return "Unchanged"
     return "Changed: " + before + " → " + after
- 
- 
+
+
 def fetch_ip(family, interface_index):
     if sys.platform != "win32":
         raise RuntimeError("Interface-bound IP checks require Windows")

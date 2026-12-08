@@ -2,8 +2,10 @@
 import asyncio
 import concurrent.futures
 import math
+import os
 import queue
 import socket
+import subprocess
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -11,17 +13,17 @@ import threading
 import time
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
- 
+
 from banner import print_banner
 from config import load
 from launcher import launch
 from connection_monitor import check_and_stop
 from ip_diagnostics import warp_adapter, fetch_ip, ipv6_prefix, compare_addresses
 from proxy import LocalProxy
-from warp import Warp
- 
+from warp import Warp, describe_mode, mode_routes_traffic
+
 APP_VERSION = "2.1.0"
- 
+
 #colours
 BG = "#101615"
 CARD = "#182120"
@@ -33,7 +35,7 @@ GREEN = "#70e6b2"
 AMBER = "#eabf79"
 RED = "#f07178"
 TRACK_OFF = "#33423e"
- 
+
 #vars
 try:
     config = load()
@@ -41,7 +43,7 @@ try:
 except (ValueError, OSError) as error:
     config = {"port": 8080, "poll_seconds": 2, "command": ""}
     config_error = str(error)
- 
+
 events = queue.Queue()
 loop = asyncio.new_event_loop()
 warp = Warp()
@@ -61,14 +63,17 @@ proxy_since = None
 active_connections = 0
 command_history = []
 warp_command_busy = False
+warp_mode = None
+launched = [] #processes started through the launcher
+close_launched_apps = True #session toggle in the menu
 port_value = config["port"]
 tick = 0
 toast_job = None
 diag_win = None
 output = None
 log_entries = []
- 
- 
+
+
 #functions
 def log(text):
     message = "[" + datetime.now().strftime("%H:%M:%S") + "] " + str(text)
@@ -78,11 +83,11 @@ def log(text):
             print(message, flush=True)
         except (OSError, UnicodeError, ValueError):
             pass #no console, no problem
- 
- 
+
+
 def submit(coroutine):
     future = asyncio.run_coroutine_threadsafe(coroutine, loop)
- 
+
     def done(result):
         try:
             result.result()
@@ -90,10 +95,10 @@ def submit(coroutine):
             pass
         except Exception as error:
             log("Error: " + str(error))
- 
+
     future.add_done_callback(done)
     return future
- 
+
 async def check_warp():
     global warp_status, last_status_error, connection_epoch, previous_ips, session_ips
     if cli_lock is None:
@@ -108,7 +113,7 @@ async def check_warp():
         if detail != last_status_error:
             log("WARP status check failed: " + detail)
         last_status_error = detail
- 
+
     if status != warp_status:
         old_status = warp_status
         if old_status == "connected" and status != "connected":
@@ -123,8 +128,25 @@ async def check_warp():
             connection_epoch += 1
             asyncio.create_task(refresh_ips())
     return status == "connected"
- 
- 
+
+
+async def refresh_mode():
+    global warp_mode
+    try:
+        async with cli_lock:
+            mode = await asyncio.to_thread(warp.service_mode)
+    except Exception as error:
+        mode = None
+        log("Could not read WARP mode: " + str(error))
+    if mode != warp_mode:
+        warp_mode = mode
+        if mode and mode_routes_traffic(mode) is False:
+            log("WARP is in " + describe_mode(mode) + " mode (" + mode + "): traffic from this app's proxy is not routed through WARP.")
+        elif mode:
+            log("WARP mode: " + describe_mode(mode) + " (" + mode + ")")
+    events.put(("mode", mode))
+
+
 async def refresh_ips():
     global session_ips, ip_pending, last_ip_success
     if ip_lock is None:
@@ -140,6 +162,7 @@ async def refresh_ips():
         epoch = connection_epoch
         events.put(("ip_busy", True))
         try:
+            await refresh_mode()
             adapter = await asyncio.to_thread(warp_adapter)
             if not await check_warp() or epoch != connection_epoch:
                 raise RuntimeError("WARP changed while inspecting the adapter")
@@ -177,14 +200,14 @@ async def refresh_ips():
                 ip_pending = False
                 if warp_status == "connected":
                     asyncio.get_running_loop().call_soon(lambda: asyncio.create_task(refresh_ips()))
- 
- 
+
+
 def refresh_button():
     submit(refresh_ips())
- 
- 
+
+
 proxy = LocalProxy(check_warp, log)
- 
+
 async def initialize():
     global cli_lock, operation_lock, ip_lock
     cli_lock = asyncio.Lock()
@@ -197,12 +220,12 @@ async def initialize():
         log("CLI help:\n" + warp.discovery)
     except Exception as error:
         log("CLI discovery failed: " + str(error))
- 
+
     while True:
         await check_and_stop(check_warp, proxy, stop_proxy, log)
         events.put(("metrics", len(proxy.tasks)))
         await asyncio.sleep(config["poll_seconds"])
- 
+
 async def warp_action(command):
     if cli_lock is None or operation_lock is None:
         log("WARP discovery is not ready yet")
@@ -224,9 +247,9 @@ async def warp_action(command):
             await check_warp()
         finally:
             events.put(("warp_busy", False))
- 
- 
- 
+
+
+
 async def start_proxy(port):
     try:
         host, actual_port = await proxy.start("127.0.0.1", port)
@@ -235,15 +258,43 @@ async def start_proxy(port):
     except Exception as error:
         log("Could not start proxy: " + str(error))
         events.put(("toast", "Could not start proxy"))
- 
+
+def alive_launched():
+    launched[:] = [process for process in launched if process.poll() is None] #exited ones can't have their pid reused against us
+    return list(launched)
+
+def kill_tree(process):
+    try:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"], capture_output=True, timeout=10,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        else:
+            process.kill()
+    except Exception as error:
+        log("Could not close process " + str(process.pid) + ": " + str(error))
+
+async def close_launched():
+    alive = alive_launched()
+    if not alive:
+        return
+    if not close_launched_apps:
+        log(str(len(alive)) + " launched app(s) are still running and may now connect directly.")
+        events.put(("toast", "Launched apps may now go direct"))
+        return
+    for process in alive:
+        await asyncio.to_thread(kill_tree, process)
+    log("Closed " + str(len(alive)) + " launched app(s) so they cannot fall back to a direct connection.")
+    events.put(("toast", "Closed " + str(len(alive)) + " launched app(s)"))
+
 async def stop_proxy():
     was_running = proxy.server is not None
     await proxy.stop()
     events.put(("proxy", None))
     if was_running:
         log("Proxy stopped")
- 
- 
+        await close_launched()
+
+
 async def launch_app(command):
     if not proxy.server or not await check_warp():
         log("Cannot launch: proxy is stopped or WARP is not connected.")
@@ -255,42 +306,43 @@ async def launch_app(command):
     port = proxy.server.sockets[0].getsockname()[1]
     try:
         process = launch(command, port)
+        launched.append(process)
         log("Launched process " + str(process.pid) + " with proxy environment. Apps can ignore it.")
         events.put(("history", command.strip()))
         events.put(("toast", "Launched"))
     except Exception as error:
         log("Launch failed: " + str(error))
         events.put(("toast", "Launch failed - see diagnostics"))
- 
- 
+
+
 #smooth drawing: Tk's canvas has no anti-aliasing, so switches and cards are rendered
 #as images with per-pixel edge coverage (stdlib only, cached after the first frame)
 def hex_rgb(value):
     return tuple(int(value[i:i + 2], 16) for i in (1, 3, 5))
- 
+
 def mix(a, b, t):
     return (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t)
- 
+
 def to_hex(rgb):
     return "#%02x%02x%02x" % (int(rgb[0] + 0.5), int(rgb[1] + 0.5), int(rgb[2] + 0.5))
- 
+
 def coverage(distance):
     #signed distance in px -> how much of this pixel is inside the shape
     return min(1.0, max(0.0, 0.5 - distance))
- 
+
 def box_distance(px, py, cx, cy, hx, hy, radius):
     #signed distance to a rounded box (a capsule when radius == half the height)
     qx = abs(px - cx) - (hx - radius)
     qy = abs(py - cy) - (hy - radius)
     return math.hypot(max(qx, 0.0), max(qy, 0.0)) + min(max(qx, qy), 0.0) - radius
- 
+
 def image_from_rows(width, height, rows):
     image = tk.PhotoImage(width=width, height=height)
     image.put(" ".join("{" + " ".join(row) + "}" for row in rows))
     return image
- 
+
 _shape_cache = {}
- 
+
 def rounded_image(width, height, radius, fill, bg, border=None):
     key = ("round", width, height, radius, fill, bg, border)
     if key not in _shape_cache:
@@ -308,7 +360,7 @@ def rounded_image(width, height, radius, fill, bg, border=None):
             rows.append(row)
         _shape_cache[key] = image_from_rows(width, height, rows)
     return _shape_cache[key]
- 
+
 def switch_base(width, height, track, bg):
     key = ("base", width, height, track, bg)
     if key not in _shape_cache:
@@ -317,9 +369,9 @@ def switch_base(width, height, track, bg):
                  for x in range(width)] for y in range(height)]
         _shape_cache[key] = rows
     return _shape_cache[key]
- 
+
 STEPS = 24 #knob positions rendered per colour; plenty for a smooth slide
- 
+
 def switch_frame(width, height, track, knob, bg, step):
     key = ("switch", width, height, track, knob, bg, step)
     if key not in _shape_cache:
@@ -343,7 +395,7 @@ def switch_frame(width, height, track, knob, bg, step):
             rows.append(row)
         _shape_cache[key] = image_from_rows(width, height, rows)
     return _shape_cache[key]
- 
+
 class Switch(tk.Label):
     #pill toggle; states: off / on / busy (knob sways while WARP is changing state)
     def __init__(self, parent, width, height, bg, command):
@@ -355,19 +407,19 @@ class Switch(tk.Label):
         self.phase, self.job = 0.0, None
         self.bind("<Button-1>", lambda e: self.command())
         self.draw()
- 
+
     def set(self, state, dim=False):
         self.state, self.dim = state, dim
         self.track = {"on": GREEN, "busy": AMBER}.get(state, "#26332f" if dim else TRACK_OFF)
         self.knob = "#7d918a" if dim and state == "off" else "#ffffff"
         self.target = 1.0 if state == "on" else 0.0
         self.step()
- 
+
     def draw(self):
         frame = switch_frame(self.w, self.h, self.track, self.knob, self.backdrop, round(min(1.0, max(0.0, self.pos)) * STEPS))
         self.configure(image=frame)
         self.image_ref = frame
- 
+
     def step(self):
         if self.job:
             self.after_cancel(self.job)
@@ -385,10 +437,10 @@ class Switch(tk.Label):
             self.pos += diff * 0.3
             self.job = self.after(16, self.step)
         self.draw()
- 
+
 #loading spinner: a ring with a fading tail, rendered with the same edge coverage as the switches
 SPIN_STEPS = 18
- 
+
 def spinner_frame(size, step):
     key = ("spin", size, step)
     if key not in _shape_cache:
@@ -407,11 +459,11 @@ def spinner_frame(size, step):
             rows.append(row)
         _shape_cache[key] = image_from_rows(size, size, rows)
     return _shape_cache[key]
- 
+
 ip_busy_state = False
 spin_step = 0
 spin_job = None
- 
+
 def spin_tick():
     global spin_step, spin_job
     spin_job = None
@@ -422,7 +474,7 @@ def spin_tick():
         ip_spinner.configure(image=spinner_frame(26, spin_step))
         spin_step = (spin_step + 1) % SPIN_STEPS
     spin_job = root.after(55, spin_tick)
- 
+
 def set_ip_busy(busy):
     global ip_busy_state
     ip_busy_state = busy
@@ -434,11 +486,22 @@ def set_ip_busy(busy):
             var.set("Checking\u2026")
         if spin_job is None:
             spin_tick()
- 
+
 #UI actions (Tk thread)
 def confirm_close_connections(title):
-    return not active_connections or messagebox.askyesno(title, "Active proxy connections will be closed. Continue?")
- 
+    parts = []
+    if active_connections:
+        parts.append("active proxy connections")
+    apps = len(alive_launched()) if close_launched_apps else 0
+    if apps:
+        parts.append(str(apps) + " launched app(s)")
+    return not parts or messagebox.askyesno(title, " and ".join(parts).capitalize() + " will be closed. Continue?")
+
+def toggle_close_launched():
+    global close_launched_apps
+    close_launched_apps = not close_launched_apps
+    toast("Launched apps close with the proxy" if close_launched_apps else "Launched apps stay open (may go direct)")
+
 def warp_toggle():
     if warp_command_busy or current_status in ("connecting", "disconnecting"):
         toast("WARP is busy")
@@ -448,7 +511,7 @@ def warp_toggle():
             submit(warp_action("disconnect"))
     else:
         submit(warp_action("connect"))
- 
+
 def proxy_toggle():
     if proxy_port is not None:
         if confirm_close_connections("Stop proxy"):
@@ -457,31 +520,31 @@ def proxy_toggle():
         submit(start_proxy(port_value))
     else:
         toast("Connect WARP first")
- 
+
 def proxy_url():
     return "http://127.0.0.1:" + str(proxy_port) if proxy_port is not None else None
- 
+
 def copy_text(text, what):
     if text:
         root.clipboard_clear()
         root.clipboard_append(text)
         toast(what + " copied")
- 
+
 def copy_url():
     copy_text(proxy_url(), "Proxy URL")
- 
+
 def copy_env():
     url = proxy_url()
     if url:
         copy_text("; ".join('$env:' + key + '="' + url + '"' for key in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy")), "PowerShell env")
- 
+
 def toast(text):
     global toast_job
     toast_text.set(text)
     if toast_job:
         root.after_cancel(toast_job)
     toast_job = root.after(2200, lambda: toast_text.set(""))
- 
+
 #dialogs
 def dark_window(title, size):
     win = tk.Toplevel(root)
@@ -490,7 +553,7 @@ def dark_window(title, size):
     win.configure(bg=BG)
     win.transient(root)
     return win
- 
+
 def open_port_dialog():
     if proxy_port is not None:
         toast("Stop the proxy to change the port")
@@ -505,7 +568,7 @@ def open_port_dialog():
     entry.focus_set(); entry.select_range(0, "end")
     hint = tk.Label(win, text="", bg=BG, fg=RED, font=("Segoe UI", 9))
     hint.pack()
- 
+
     def save(_event=None):
         global port_value
         try:
@@ -518,11 +581,11 @@ def open_port_dialog():
         port_value = value
         apply_state()
         win.destroy()
- 
+
     entry.bind("<Return>", save)
     win.bind("<Escape>", lambda e: win.destroy())
     win.grab_set()
- 
+
 def open_launcher():
     win = dark_window("Launch app", "560x190")
     win.resizable(True, False)
@@ -534,24 +597,24 @@ def open_launcher():
     box.set(command_history[0] if command_history else config["command"])
     box.pack(side="left", fill="x", expand=True, ipady=6)
     box.focus_set()
- 
+
     def browse():
         path = filedialog.askopenfilename(parent=win, title="Choose an application",
                                           filetypes=[("Programs", "*.exe *.bat *.cmd"), ("All files", "*.*")])
         if path:
             box.set('"' + path + '"' if " " in path else path)
- 
+
     def go(_event=None):
         if not box.get().strip():
             return
         submit(launch_app(box.get()))
         win.destroy()
- 
+
     ttk.Button(row, text="Browse\u2026", command=browse).pack(side="left", padx=(8, 0))
     ttk.Button(win, text="Launch  \u2192", style="Accent.TButton", command=go).pack(anchor="e", padx=20)
     box.bind("<Return>", go)
     win.bind("<Escape>", lambda e: win.destroy())
- 
+
 def open_about():
     messagebox.showinfo("About & limits", (
         f"Espress0's WARP Proxy  v{APP_VERSION}\n\n"
@@ -559,7 +622,7 @@ def open_about():
         "'Connected' or an IP check does not prove a destination or DNS lookup uses WARP.\n\n"
         "The proxy is unauthenticated on localhost; other local programs can use it.\n\n"
         "Apps can ignore proxy settings and connect directly."))
- 
+
 #diagnostics window + log rendering
 def classify(message):
     if "\n" in message:
@@ -574,11 +637,11 @@ def classify(message):
     if "connected" in low:
         return "ok"
     return "info"
- 
+
 def log_visible(level):
     mode = log_filter.get()
     return mode == "all" or (mode == "warn" and level in ("warn", "error")) or (mode == "error" and level == "error")
- 
+
 def write_entry(stamp, text, level):
     at_bottom = output.yview()[1] >= 0.999
     output.config(state="normal")
@@ -587,7 +650,7 @@ def write_entry(stamp, text, level):
     output.config(state="disabled")
     if at_bottom:
         output.see("end")
- 
+
 def append_log(message):
     #message looks like "[HH:MM:SS] text"; the CLI help is multi-line, so keep the rest intact
     stamp, _, text = message.partition("] ")
@@ -598,7 +661,7 @@ def append_log(message):
         render_log()
     elif output is not None and log_visible(level):
         write_entry(stamp + "]", text, level)
- 
+
 def render_log():
     if output is None:
         return
@@ -609,14 +672,14 @@ def render_log():
         if log_visible(level):
             write_entry(stamp, text, level)
     output.see("end")
- 
+
 def clear_log(_event=None):
     log_entries.clear()
     render_log()
- 
+
 def copy_log():
     copy_text("\n".join(s + " " + t for s, t, lvl in log_entries if log_visible(lvl)), "Log")
- 
+
 def open_diagnostics():
     global diag_win, output
     if diag_win is not None and diag_win.winfo_exists():
@@ -645,21 +708,21 @@ def open_diagnostics():
     output.tag_config("warn", foreground=AMBER)
     output.tag_config("error", foreground=RED)
     win.bind("<Control-l>", clear_log)
- 
+
     def closed():
         global output
         output = None
         win.destroy()
- 
+
     win.protocol("WM_DELETE_WINDOW", closed)
     render_log()
- 
+
 #state -> UI
 def fmt_uptime(seconds):
     h, rem = divmod(int(seconds), 3600)
     m, s = divmod(rem, 60)
     return f"{h:d}:{m:02d}:{s:02d}" if h else f"{m:02d}:{s:02d}"
- 
+
 def apply_state():
     running = proxy_port is not None
     connected = current_status == "connected"
@@ -681,14 +744,18 @@ def apply_state():
         info1.config(text="Proxy off")
     if not running:
         info2.config(text="")
+    if warp_mode and connected and mode_routes_traffic(warp_mode) is False:
+        info3.config(text=describe_mode(warp_mode) + " mode \u2022 traffic not tunnelled")
+    else:
+        info3.config(text="")
     proxy_switch.set("on" if running else "off", dim=not connected and not running)
     card.itemconfig(card_sub, text=("Listening on 127.0.0.1:" + str(proxy_port)) if running
                     else ("Off  \u2022  port " + str(port_value)) if connected else "Needs WARP connected",
                     fill=GREEN if running else MUTED)
     port_pill.config(text="Port " + str(port_value) + "  \u25be")
- 
+
 def update_ui():
-    global current_status, proxy_port, proxy_since, active_connections, warp_command_busy, tick
+    global current_status, proxy_port, proxy_since, active_connections, warp_command_busy, warp_mode, tick
     changed = False
     try:
         while True:
@@ -723,10 +790,17 @@ def update_ui():
                 for var in (ipv4_text, ipv6_text, prefix_text, adapter_text):
                     var.set("Not connected")
                 comparison_text.set("Waiting for a new connection")
+            elif kind == "mode":
+                warp_mode = value
+                mode_text.set((describe_mode(value) + " (" + value + ")") if value else "Unknown")
+                changed = True
             elif kind == "ip_error":
                 for var in (ipv4_text, ipv6_text, prefix_text, adapter_text):
                     var.set("Unavailable")
                 comparison_text.set("\u2014")
+                if warp_mode and mode_routes_traffic(warp_mode) is False:
+                    value = ("WARP is in " + describe_mode(warp_mode) + " mode, which has no tunnel adapter to inspect. "
+                             "Traffic is only routed through WARP in Traffic and DNS or Traffic only mode.")
                 ip_error_text.set(value)
             elif kind == "ip_busy":
                 set_ip_busy(value)
@@ -742,26 +816,30 @@ def update_ui():
     if proxy_port is not None and tick % 5 == 0:
         info2.config(text=f"{active_connections} active  \u2022  {fmt_uptime(time.monotonic() - proxy_since)}")
     root.after(100, update_ui)
- 
+
 def close_app():
+    if not confirm_close_connections("Quit"):
+        return
+
     async def cleanup():
         await proxy.stop()
+        await close_launched()
         current = asyncio.current_task()
         tasks = [task for task in asyncio.all_tasks() if task != current]
         for task in tasks:
             task.cancel()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
- 
+
     future = submit(cleanup())
- 
+
     def finish():
         if not future.done():
             root.after(100, finish)
             return
         loop.call_soon_threadsafe(loop.stop)
         root.destroy()
- 
+
     finish()
 #Windows otherwise groups this window under the Python executable icon
 if sys.platform == "win32":
@@ -770,7 +848,7 @@ if sys.platform == "win32":
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("espress0.warpproxy.launcher")
     except (OSError, AttributeError) as error:
         log("Could not set Windows taskbar identity: " + str(error))
- 
+
 #main window
 root = tk.Tk()
 base_dir = Path(__file__).resolve().parent
@@ -797,10 +875,11 @@ adapter_text = tk.StringVar(value="Not checked")
 checked_text = tk.StringVar(value="Never")
 comparison_text = tk.StringVar(value="No prior connection to compare")
 ip_error_text = tk.StringVar(value="")
- 
+mode_text = tk.StringVar(value="Not read yet")
+
 frame = tk.Frame(root, bg=BG, padx=20, pady=14)
 frame.pack(fill="both", expand=True)
- 
+
 #top bar: port pill (centre) + menu (right), like a profile picker
 top = tk.Frame(frame, bg=BG)
 top.pack(fill="x")
@@ -812,12 +891,12 @@ port_pill.grid(row=0, column=1)
 port_pill.bind("<Button-1>", lambda e: open_port_dialog())
 menu_button = tk.Label(top, text="\u22ee", bg=BG, fg=TEXT, font=("Segoe UI", 16, "bold"), cursor="hand2", padx=8)
 menu_button.grid(row=0, column=2, sticky="e")
- 
+
 #custom popup menu: the native Windows menu can't be themed (white border, square corners)
 MENU_KEY = "#010203" #transparent colour on Windows; harmless near-black elsewhere
 menu_win = None
 menu_click_id = None
- 
+
 def close_menu(_event=None):
     global menu_win, menu_click_id
     if menu_click_id is not None:
@@ -829,7 +908,7 @@ def close_menu(_event=None):
         except tk.TclError:
             pass
         menu_win = None
- 
+
 def show_menu(_event=None):
     global menu_win, menu_click_id
     if menu_win is not None:
@@ -837,7 +916,8 @@ def show_menu(_event=None):
         return
     running = proxy_port is not None
     items = [("Launch app\u2026", open_launcher, running), ("Copy proxy URL", copy_url, running),
-             ("Copy PowerShell env", copy_env, running), None,
+             ("Copy PowerShell env", copy_env, running),
+             ("Close apps with proxy: " + ("On" if close_launched_apps else "Off"), toggle_close_launched, True), None,
              ("WARP IP details", lambda: open_window(ip_win), True), ("Diagnostics", open_diagnostics, True),
              ("About & limits", open_about, True), None, ("Quit", close_app, True)]
     width, row, sep, pad = 224, 34, 11, 8
@@ -869,10 +949,10 @@ def show_menu(_event=None):
                            fill=TEXT if enabled else FAINT)
         rows.append((top_y, top_y + row, command, enabled))
         top_y += row
- 
+
     def row_at(event):
         return next((r for r in rows if r[0] <= event.y < r[1]), None)
- 
+
     def motion(event):
         hit = row_at(event)
         if hit and hit[3]:
@@ -880,13 +960,13 @@ def show_menu(_event=None):
             canvas.itemconfigure(hover, state="normal")
         else:
             canvas.itemconfigure(hover, state="hidden")
- 
+
     def click(event):
         hit = row_at(event)
         if hit and hit[3]:
             close_menu()
             root.after(10, hit[2])
- 
+
     canvas.bind("<Motion>", motion)
     canvas.bind("<Leave>", lambda e: canvas.itemconfigure(hover, state="hidden"))
     canvas.bind("<Button-1>", click)
@@ -894,9 +974,9 @@ def show_menu(_event=None):
     win.bind("<FocusOut>", lambda e: root.after(80, close_menu) if menu_win is win else None)
     menu_click_id = root.bind("<Button-1>", lambda e: None if e.widget is menu_button else close_menu(), add="+")
     win.focus_force()
- 
+
 menu_button.bind("<Button-1>", show_menu)
- 
+
 #centre: logo, big toggle, status
 center = tk.Frame(frame, bg=BG)
 center.pack(expand=True)
@@ -912,10 +992,12 @@ info1 = tk.Label(center, text="", bg=BG, fg=MUTED, font=("Consolas", 10))
 info1.pack()
 info2 = tk.Label(center, text="", bg=BG, fg=FAINT, font=("Consolas", 10))
 info2.pack(pady=(2, 0))
- 
+info3 = tk.Label(center, text="", bg=BG, fg=AMBER, font=("Segoe UI", 9))
+info3.pack(pady=(8, 0))
+
 #toast line
 tk.Label(frame, textvariable=toast_text, bg=BG, fg=GREEN, font=("Segoe UI", 9, "bold"), height=1).pack(pady=(0, 6))
- 
+
 #bottom card: local proxy (background drawn as an anti-aliased image)
 card = tk.Canvas(frame, width=340, height=76, bg=BG, highlightthickness=0, borderwidth=0, cursor="hand2")
 card.pack(pady=(0, 6))
@@ -929,17 +1011,17 @@ card_sub = card.create_text(74, 50, text="", anchor="w", fill=MUTED, font=("Sego
 proxy_switch = Switch(card, 52, 30, CARD, proxy_toggle)
 card.create_window(298, 38, window=proxy_switch)
 card.bind("<Button-1>", lambda e: proxy_toggle())
- 
+
 #WARP IP details window: built once so values keep updating while it is hidden
 def open_window(win):
     win.deiconify()
     win.lift()
     win.focus_set()
- 
+
 ip_win = tk.Toplevel(root)
 ip_win.title("WARP IP details")
-ip_win.geometry("580x340")
-ip_win.minsize(480, 320)
+ip_win.geometry("580x360")
+ip_win.minsize(480, 340)
 ip_win.configure(bg=BG)
 ip_win.withdraw()
 ip_win.protocol("WM_DELETE_WINDOW", ip_win.withdraw)
@@ -956,7 +1038,7 @@ ip_spinner.pack(side="right", padx=(0, 12))
 ip_grid = tk.Frame(ip_inner, bg=BG)
 ip_grid.pack(fill="x")
 ip_grid.columnconfigure(1, weight=1)
-for row, (title, variable) in enumerate((("Public IPv4", ipv4_text), ("Public IPv6", ipv6_text),
+for row, (title, variable) in enumerate((("WARP mode", mode_text), ("Public IPv4", ipv4_text), ("Public IPv6", ipv6_text),
                                          ("Public IPv6 /64", prefix_text), ("WARP adapter IPv6", adapter_text),
                                          ("Last successful", checked_text), ("After reconnect", comparison_text))):
     tk.Label(ip_grid, text=title, bg=BG, fg=MUTED, font=("Segoe UI", 9)).grid(row=row, column=0, sticky="nw", padx=(0, 14), pady=3)
@@ -964,7 +1046,7 @@ for row, (title, variable) in enumerate((("Public IPv4", ipv4_text), ("Public IP
              wraplength=365).grid(row=row, column=1, sticky="ew", pady=3)
 tk.Label(ip_inner, textvariable=ip_error_text, bg=BG, fg=RED, font=("Segoe UI", 9), justify="left", anchor="w", wraplength=500).pack(anchor="w", pady=(10, 0))
 tk.Label(ip_inner, text="IP checks do not prove WARP routing.", bg=BG, fg=AMBER, font=("Segoe UI", 9)).pack(anchor="w", pady=(12, 0))
- 
+
 root.bind("<Control-d>", lambda e: open_diagnostics())
 apply_state()
 print_banner() #also works when the launcher starts from a terminal

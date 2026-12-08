@@ -1,7 +1,6 @@
 # Espress0's WARP Proxy
 
-```text
-                                         
+```text                           
                          ░░░             
  ▒▒░░▀▀████  ▒▒░░  ████  ████  ▒▒░░▀▀    
  ▒▒▒▒  ░░██  ▒▒▒▒  ░░██  ░░██  ▒▒▒▒  ░░  
@@ -11,9 +10,7 @@
  ▓▓▓▓  ▒▒▒▒  ▓▓▓▓  ▒▒▒▒  ▒▒▒▒  ▓▓▓▓  ▒▒▒▒
  ▓▓▓▓▄▄▓▓▒▒  ▓▓▓▓▄▄▓▓▒▒▄▄▓▓▒▒  ▓▓▓▓▄▄▓▓▒▒
                                ▓▓▓▓      
-                               ▓▓█▓      
-                                         
-                                         
+                               ▓▓█▓                                  
 ```
 
 A small Python/Tkinter desktop launcher for an **existing** Cloudflare WARP installation. WARP creates the tunnel; the proxy uses normal Windows networking, or an optional unauthenticated SOCKS5 upstream such as WARP's Local proxy mode. HTTP is forwarded, and HTTPS is carried through CONNECT without TLS interception. The program does not set a system proxy, change firewall rules, store credentials, or install WARP.

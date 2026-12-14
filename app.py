@@ -1572,7 +1572,7 @@ def close_app():
         except Exception as error:
             log("EWP will remain open because a launched process could not be closed: " + str(error))
             events.put(("toast", "Could not close all launched apps; EWP remains active"))
-            return
+            return False
         await asyncio.to_thread(bridge.close)
         await proxy.stop()
         current = asyncio.current_task()
@@ -1581,12 +1581,20 @@ def close_app():
             task.cancel()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
+        return True
 
     future = submit(cleanup())
 
     def finish():
         if not future.done():
             root.after(100, finish)
+            return
+        try:
+            if future.result() is False:
+                return
+        except Exception as error:
+            log("EWP could not finish cleanup and will remain open: " + str(error))
+            toast("Cleanup failed - see diagnostics")
             return
         loop.call_soon_threadsafe(loop.stop)
         root.destroy()

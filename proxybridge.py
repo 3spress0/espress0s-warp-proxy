@@ -214,14 +214,18 @@ class ProxyBridgeClient:
             a.CloseServiceHandle(scm)
 
     def _open_pipe(self, name, access):
-        handle = self._kernel32.CreateFileW(
-            name, access, 0, None, OPEN_EXISTING,
-            SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, None
-        )
         invalid = ctypes.c_void_p(-1).value
-        if handle == invalid or handle is None:
-            raise self._error("Open " + name)
-        return handle
+        for attempt in range(20):
+            handle = self._kernel32.CreateFileW(
+                name, access, 0, None, OPEN_EXISTING,
+                SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, None
+            )
+            if handle != invalid and handle is not None:
+                return handle
+            code = ctypes.get_last_error()
+            if code != ERROR_PIPE_BUSY or attempt == 19:
+                raise self._error("Open " + name, code)
+            time.sleep(0.1)
 
     def _verify_pipe(self, handle):
         pid = wintypes.ULONG()
@@ -237,6 +241,12 @@ class ProxyBridgeClient:
         if self.connected:
             return
         self._load_apis()
+        if self._ctl is not None or self._evt is not None:
+            self._close_handles()
+        self.config_id = None
+        self.proxy_port = None
+        self.rules.clear()
+        self.started = False
         self._closed.clear()
         self._service_process_id = self._query_service_pid()
         try:
@@ -282,6 +292,8 @@ class ProxyBridgeClient:
                 if not self._closed.is_set() and code not in (ERROR_OPERATION_ABORTED, ERROR_BROKEN_PIPE,
                                                                ERROR_NO_DATA, ERROR_PIPE_NOT_CONNECTED):
                     self.log("ProxyBridge event pipe failed: " + str(code))
+                if not self._closed.is_set():
+                    self._closed.set()
                 break
             data = buffer.raw[:received.value]
             if len(data) < 4:

@@ -28,7 +28,7 @@ from ip_diagnostics import warp_adapter, fetch_ip, fetch_ip_via_proxy, ipv6_pref
 from proxy import LocalProxy
 from warp import Warp, describe_mode, mode_is_local_proxy, mode_routes_traffic
 
-APP_VERSION = "2.6.0"
+APP_VERSION = "2.7.0"
 
 #colours
 BG = "#101615"
@@ -173,7 +173,9 @@ command_history = []
 warp_command_busy = False
 warp_mode = None
 launched = [] #processes started through the launcher
+launched_commands = {}
 close_launched_apps = True #session toggle in the menu
+reconnect_apps_mode = "follow" #follow, always or never
 port_value = config["port"]
 proxy_only_previous_mode = None
 proxy_only_previous_upstream = None
@@ -419,6 +421,11 @@ async def wait_for_status(expected, timeout):
     return False
 
 
+def should_restart_launched_apps(proxy_was_running):
+    return proxy_was_running and (reconnect_apps_mode == "always"
+                                  or (reconnect_apps_mode == "follow" and close_launched_apps))
+
+
 async def reconnect_action():
     # Disconnect -> wait -> connect -> wait -> restart the proxy -> check the new egress IP.
     global suppress_ip_refresh
@@ -434,9 +441,29 @@ async def reconnect_action():
         events.put(("warp_busy", True))
         proxy_was_running = proxy.server is not None
         proxy_was_port = proxy.server.sockets[0].getsockname()[1] if proxy_was_running else None
+        apps_to_restart = []
         try:
             if proxy_was_running:
-                await stop_proxy()
+                active_apps = alive_launched()
+                if should_restart_launched_apps(proxy_was_running):
+                    for process in active_apps:
+                        command = launched_commands.get(process)
+                        if not command:
+                            log("Could not relaunch process " + str(process.pid) + ": original command was not recorded.")
+                            continue
+                        await asyncio.to_thread(kill_tree, process)
+                        try:
+                            await asyncio.to_thread(process.wait, 10)
+                        except subprocess.TimeoutExpired:
+                            log("Could not confirm process " + str(process.pid) + " exited; it will not be restarted.")
+                            continue
+                        launched_commands.pop(process, None)
+                        apps_to_restart.append(command)
+                    if apps_to_restart:
+                        log("Closed " + str(len(apps_to_restart)) + " launched app(s) for restart after WARP reconnect.")
+                elif active_apps:
+                    log(str(len(active_apps)) + " launched app(s) were left running and may connect directly while the proxy reconnects.")
+                await stop_proxy(close_apps=False)
             if await check_warp(force=True):
                 log("Reconnecting WARP to request a new egress IP.")
                 async with cli_lock:
@@ -453,9 +480,19 @@ async def reconnect_action():
                 await start_proxy(proxy_was_port)
                 if proxy.server is None:
                     raise RuntimeError("The local proxy did not restart")
+                for command in apps_to_restart:
+                    try:
+                        process = launch(command, proxy_was_port)
+                        launched.append(process)
+                        launched_commands[process] = command
+                        log("Relaunched process " + str(process.pid) + " with proxy environment.")
+                    except Exception as error:
+                        log("Could not relaunch app: " + str(error))
             events.put(("toast", "Reconnected"))
         except Exception as error:
             log("Reconnect failed: " + str(error))
+            if apps_to_restart:
+                log(str(len(apps_to_restart)) + " launched app(s) could not be restarted because the proxy did not recover.")
             events.put(("toast", "Reconnect failed - see diagnostics"))
         finally:
             suppress_ip_refresh = False
@@ -583,6 +620,9 @@ async def start_proxy(port):
         events.put(("toast", "Could not start proxy"))
 
 def alive_launched():
+    for process in launched:
+        if process.poll() is not None:
+            launched_commands.pop(process, None)
     launched[:] = [process for process in launched if process.poll() is None] #exited ones can't have their pid reused against us
     return list(launched)
 
@@ -606,10 +646,11 @@ async def close_launched():
         return
     for process in alive:
         await asyncio.to_thread(kill_tree, process)
+        launched_commands.pop(process, None)
     log("Closed " + str(len(alive)) + " launched app(s) so they cannot fall back to a direct connection.")
     events.put(("toast", "Closed " + str(len(alive)) + " launched app(s)"))
 
-async def stop_proxy(automatic=False):
+async def stop_proxy(automatic=False, close_apps=True):
     was_running = proxy.server is not None
     await proxy.stop()
     events.put(("proxy", None))
@@ -623,7 +664,8 @@ async def stop_proxy(automatic=False):
             log("WARP changed unexpectedly; launched apps were left running and may now connect directly.")
             events.put(("toast", "WARP changed \u2022 launched apps may go direct"))
         return
-    await close_launched()
+    if close_apps:
+        await close_launched()
 
 
 async def launch_app(command):
@@ -638,6 +680,7 @@ async def launch_app(command):
     try:
         process = launch(command, port)
         launched.append(process)
+        launched_commands[process] = command.strip()
         log("Launched process " + str(process.pid) + " with proxy environment. Apps can ignore it.")
         events.put(("history", command.strip()))
         config["command"] = command.strip()
@@ -866,6 +909,15 @@ def toggle_close_launched():
     close_launched_apps = not close_launched_apps
     toast("Launched apps close with the proxy" if close_launched_apps else "Launched apps stay open (may go direct)")
 
+def reconnect_apps_label():
+    return {"follow": "Follow toggle", "always": "Always", "never": "Never"}[reconnect_apps_mode]
+
+def toggle_reconnect_apps():
+    global reconnect_apps_mode
+    modes = ("follow", "always", "never")
+    reconnect_apps_mode = modes[(modes.index(reconnect_apps_mode) + 1) % len(modes)]
+    toast("Reconnect apps: " + reconnect_apps_label())
+
 def warp_toggle():
     if warp_command_busy or current_status in ("connecting", "disconnecting"):
         toast("WARP is busy")
@@ -876,11 +928,23 @@ def warp_toggle():
     else:
         submit(warp_action("connect"))
 
+def confirm_reconnect():
+    apps = alive_launched()
+    restart_apps = should_restart_launched_apps(proxy_port is not None)
+    messages = []
+    if active_connections:
+        messages.append(str(active_connections) + " active proxy connection(s) will be closed.")
+    if apps and restart_apps:
+        messages.append(str(len(apps)) + " launched app(s) will be closed and restarted after reconnect.")
+    elif apps:
+        messages.append(str(len(apps)) + " launched app(s) will remain open and may connect directly while the proxy is unavailable.")
+    return not messages or messagebox.askyesno("Reconnect WARP", "\n\n".join(messages) + "\n\nContinue?")
+
 def reconnect_toggle():
     if warp_command_busy or current_status in ("connecting", "disconnecting"):
         toast("WARP is busy")
         return
-    if confirm_close_connections("Reconnect WARP"):
+    if confirm_reconnect():
         submit(reconnect_action())
 
 def proxy_toggle():
@@ -1356,13 +1420,14 @@ def show_menu(_event=None):
     items = [("Launch app\u2026", open_launcher, running), ("Copy proxy URL", copy_url, running),
              ("Port: " + str(port_value) + "\u2026", open_port_dialog, True),
              ("Copy PowerShell env", copy_env, running),
-             ("Close apps with proxy: " + ("On" if close_launched_apps else "Off"), toggle_close_launched, True), None,
+             ("Close apps with proxy: " + ("On" if close_launched_apps else "Off"), toggle_close_launched, True),
+              ("Reconnect apps: " + reconnect_apps_label(), toggle_reconnect_apps, True), None,
              ("Restore full-tunnel WARP" if warp_mode and mode_is_local_proxy(warp_mode) else "Use proxy-only WARP",
               proxy_only_toggle, warp_ready),
              ("WARP IP details", lambda: open_window(ip_win), True), ("Reconnect & check IP", reconnect_toggle, warp_ready),
              ("Diagnostics", open_diagnostics, True), ("Check for updates", lambda: submit(update_check()), True),
              ("About & limits", open_about, True), None, ("Quit", close_app, True)]
-    width, row, sep, pad = px(224), px(34), px(11), px(8)
+    width, row, sep, pad = px(252), px(34), px(11), px(8)
     height = pad * 2 + sum(sep if item is None else row for item in items)
     win = menu_win = tk.Toplevel(root)
     win.overrideredirect(True)

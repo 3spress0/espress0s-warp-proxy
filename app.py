@@ -390,7 +390,7 @@ async def initialize():
     while True:
         await check_and_stop(lambda: check_warp(force=True), proxy, lambda: stop_proxy(automatic=True), log)
         await cleanup_bridge_routes()
-        events.put(("metrics", len(proxy.tasks))
+        events.put(("metrics", len(proxy.tasks)))
         await asyncio.sleep(config["poll_seconds"])
 
 async def warp_action(command):
@@ -464,7 +464,10 @@ async def reconnect_action():
                             log("Could not confirm process " + str(process.pid) + " exited; it will not be restarted.")
                             continue
                         launched_commands.pop(process, None)
+                        launched_executables.pop(process, None)
+                        launched_modes.pop(process, None)
                         apps_to_restart.append(command)
+                    await cleanup_bridge_routes()
                     if apps_to_restart:
                         log("Closed " + str(len(apps_to_restart)) + " launched app(s) for restart after WARP reconnect.")
                 elif active_apps:
@@ -488,10 +491,7 @@ async def reconnect_action():
                     raise RuntimeError("The local proxy did not restart")
                 for command in apps_to_restart:
                     try:
-                        process = launch(command, proxy_was_port)
-                        launched.append(process)
-                        launched_commands[process] = command
-                        log("Relaunched process " + str(process.pid) + " with proxy environment.")
+                        await launch_app(command)
                     except Exception as error:
                         log("Could not relaunch app: " + str(error))
             events.put(("toast", "Reconnected"))
@@ -646,6 +646,8 @@ async def cleanup_bridge_routes():
                 await asyncio.to_thread(bridge.remove_route, name)
             except Exception as error:
                 log("Could not remove inactive ProxyBridge rule for " + name + ": " + str(error))
+    if not active and not bridge.rules and bridge.connected:
+        await asyncio.to_thread(bridge.close)
 
 def kill_tree(process):
     try:
@@ -960,9 +962,9 @@ def confirm_close_connections(title):
     parts = []
     if active_connections:
         parts.append("active proxy connections")
-    apps = len(alive_launched()) if close_launched_apps else 0
+    apps = len(alive_launched()) if close_launched_apps or routing_mode == "bridge" else 0
     if apps:
-        parts.append(str(apps) + " launched app(s)")
+        parts.append(str(apps) + (" Bridge-routed app(s)" if routing_mode == "bridge" else " launched app(s)"))
     return not parts or messagebox.askyesno(title, " and ".join(parts).capitalize() + " will be closed. Continue?")
 
 def toggle_close_launched():
@@ -1377,8 +1379,9 @@ def close_app():
         return
 
     async def cleanup():
+        await close_launched(force=routing_mode == "bridge")
+        await asyncio.to_thread(bridge.close)
         await proxy.stop()
-        await close_launched()
         current = asyncio.current_task()
         tasks = [task for task in asyncio.all_tasks() if task != current]
         for task in tasks:

@@ -11,6 +11,9 @@ class LauncherCommandTests(unittest.TestCase):
     def test_opencode_project_path_uses_standalone(self):
         self.assertEqual(launcher._with_standalone("opencode C:/Projects/demo"), "opencode --standalone C:/Projects/demo")
 
+    def test_opencode_cli_executable_uses_standalone(self):
+        self.assertEqual(launcher._with_standalone("opencode-cli.exe"), "opencode-cli.exe --standalone")
+
     def test_run_flag_is_inserted_before_prompt(self):
         self.assertEqual(
             launcher._with_standalone('opencode run --model test "inspect this project"'),

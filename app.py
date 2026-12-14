@@ -22,7 +22,8 @@ from tkinter import ttk, messagebox, filedialog
 import updates
 from banner import print_banner
 from config import DEFAULTS, load, resolve_config_path, save
-from launcher import launch
+from launcher import executable_name, launch
+from proxybridge import ProxyBridgeClient, ProxyBridgeError
 from connection_monitor import check_and_stop
 from ip_diagnostics import warp_adapter, fetch_ip, fetch_ip_via_proxy, ipv6_prefix, compare_addresses
 from proxy import LocalProxy
@@ -176,6 +177,9 @@ launched = [] #processes started through the launcher
 launched_commands = {}
 close_launched_apps = True #session toggle in the menu
 reconnect_apps_mode = "follow" #follow, always or never
+routing_mode = config["routing_mode"]
+launched_executables = {}
+launched_modes = {}
 port_value = config["port"]
 proxy_only_previous_mode = None
 proxy_only_previous_upstream = None
@@ -362,6 +366,7 @@ def refresh_button():
 
 proxy = LocalProxy(check_warp, log, upstream=config["upstream_socks5"])
 configured_upstream = proxy.upstream #what to restore if the app did not make the switch
+bridge = ProxyBridgeClient(log)
 
 async def initialize():
     global cli_lock, operation_lock, ip_lock, status_probe_lock
@@ -384,7 +389,8 @@ async def initialize():
 
     while True:
         await check_and_stop(lambda: check_warp(force=True), proxy, lambda: stop_proxy(automatic=True), log)
-        events.put(("metrics", len(proxy.tasks)))
+        await cleanup_bridge_routes()
+        events.put(("metrics", len(proxy.tasks))
         await asyncio.sleep(config["poll_seconds"])
 
 async def warp_action(command):
@@ -623,8 +629,23 @@ def alive_launched():
     for process in launched:
         if process.poll() is not None:
             launched_commands.pop(process, None)
+            launched_executables.pop(process, None)
+            launched_modes.pop(process, None)
     launched[:] = [process for process in launched if process.poll() is None] #exited ones can't have their pid reused against us
     return list(launched)
+
+
+async def cleanup_bridge_routes():
+    if not bridge.rules:
+        return
+    active = {name.casefold() for process, name in launched_executables.items()
+              if process.poll() is None and launched_modes.get(process) == "bridge"}
+    for name in list(bridge.rules):
+        if name not in active:
+            try:
+                await asyncio.to_thread(bridge.remove_route, name)
+            except Exception as error:
+                log("Could not remove inactive ProxyBridge rule for " + name + ": " + str(error))
 
 def kill_tree(process):
     try:
@@ -636,18 +657,23 @@ def kill_tree(process):
     except Exception as error:
         log("Could not close process " + str(process.pid) + ": " + str(error))
 
-async def close_launched():
+async def close_launched(force=False):
     alive = alive_launched()
     if not alive:
         return
-    if not close_launched_apps:
-        log(str(len(alive)) + " launched app(s) are still running and may now connect directly.")
-        events.put(("toast", "Launched apps may now go direct"))
+    if not close_launched_apps and not force:
+        warning = ("ProxyBridge will keep intercepting matching TCP traffic, but connections will fail while the local proxy is stopped."
+                   if routing_mode == "bridge" else "Launched apps are still running and may now connect directly.")
+        log(str(len(alive)) + " launched app(s) were left running. " + warning)
+        events.put(("toast", "Launched apps remain open"))
         return
     for process in alive:
         await asyncio.to_thread(kill_tree, process)
         launched_commands.pop(process, None)
-    log("Closed " + str(len(alive)) + " launched app(s) so they cannot fall back to a direct connection.")
+        launched_executables.pop(process, None)
+        launched_modes.pop(process, None)
+    await cleanup_bridge_routes()
+    log("Closed " + str(len(alive)) + " launched app(s).")
     events.put(("toast", "Closed " + str(len(alive)) + " launched app(s)"))
 
 async def stop_proxy(automatic=False, close_apps=True):
@@ -669,24 +695,59 @@ async def stop_proxy(automatic=False, close_apps=True):
 
 
 async def launch_app(command):
-    if not proxy.server or not await check_warp(force=True):
-        log("Cannot launch: proxy is stopped or WARP is not connected.")
-        events.put(("toast", "Start the proxy first"))
+    if not await check_warp(force=True):
+        log("Cannot launch: WARP is not connected.")
+        events.put(("toast", "Connect WARP first"))
         return
-    if not proxy.server: #could have stopped while checking WARP
-        log("Cannot launch: proxy stopped during status check.")
-        return
-    port = proxy.server.sockets[0].getsockname()[1]
+    if routing_mode in ("proxy", "bridge"):
+        if not proxy.server or not (warp_mode and mode_is_local_proxy(warp_mode)):
+            log("Cannot launch: Proxy or ProxyBridge mode needs WARP Local proxy mode and the EWP local proxy running.")
+            events.put(("toast", "Start the local proxy in WARP Proxy mode"))
+            return
+        port = proxy.server.sockets[0].getsockname()[1]
+    else:
+        if not warp_mode or mode_routes_traffic(warp_mode) is not True:
+            log("Cannot launch: Full WARP mode needs a WARP tunnel mode.")
+            events.put(("toast", "Switch WARP to full-tunnel mode"))
+            return
+        port = None
+    if routing_mode == "bridge":
+        try:
+            executable = executable_name(command)
+            if not executable.casefold().endswith(".exe"):
+                raise ProxyBridgeError("ProxyBridge mode needs a direct .exe command. Browse to the executable instead of using a shell script.")
+            await asyncio.to_thread(bridge.ensure_route, executable, port)
+        except Exception as error:
+            log("ProxyBridge launch preparation failed: " + str(error))
+            events.put(("toast", "ProxyBridge unavailable - see diagnostics"))
+            return
+    else:
+        executable = executable_name(command)
     try:
-        process = launch(command, port)
+        process = launch(command, port, use_proxy_env=(routing_mode == "proxy"),
+                         clear_proxy_env=(routing_mode == "bridge"))
         launched.append(process)
         launched_commands[process] = command.strip()
-        log("Launched process " + str(process.pid) + " with proxy environment. Apps can ignore it.")
+        launched_executables[process] = executable
+        launched_modes[process] = routing_mode
+        if routing_mode == "proxy":
+            log("Launched child process " + str(process.pid) + " with EWP proxy environment.")
+        elif routing_mode == "bridge":
+            log("Launched child process " + str(process.pid) + "; ProxyBridge routes " + executable + " TCP traffic through EWP.")
+        else:
+            log("Launched child process " + str(process.pid) + " through the full WARP tunnel.")
         events.put(("history", command.strip()))
         config["command"] = command.strip()
         save_settings()
         events.put(("toast", "Launched"))
     except Exception as error:
+        if routing_mode == "bridge":
+            try:
+                if not any(name.casefold() == executable.casefold() and proc.poll() is None
+                           for proc, name in launched_executables.items()):
+                    await asyncio.to_thread(bridge.remove_route, executable)
+            except Exception as cleanup_error:
+                log("Could not remove unused ProxyBridge rule: " + str(cleanup_error))
         log("Launch failed: " + str(error))
         events.put(("toast", "Launch failed - see diagnostics"))
 

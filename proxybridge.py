@@ -173,7 +173,7 @@ class ProxyBridgeClient:
         return ProxyBridgeError(f"{operation} failed ({code}): {reason}")
 
     def _query_service_pid(self):
-        k, a = self._kernel32, self._advapi32
+        a = self._advapi32
         scm = a.OpenSCManagerW(None, None, SC_MANAGER_CONNECT)
         if not scm:
             raise self._error("OpenSCManager")

@@ -223,7 +223,7 @@ class ProxyBridgeClient:
             if handle != invalid and handle is not None:
                 return handle
             code = ctypes.get_last_error()
-            if code != ERROR_PIPE_BUSY or attempt == 19:
+            if code not in (ERROR_FILE_NOT_FOUND, ERROR_PIPE_BUSY) or attempt == 19:
                 raise self._error("Open " + name, code)
             time.sleep(0.1)
 

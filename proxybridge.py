@@ -261,8 +261,9 @@ class ProxyBridgeClient:
         if self._ctl is None or self._closed.is_set():
             raise ProxyBridgeError("Not connected to ProxyBridgeSvc")
         with self._lock:
+            request_buffer = ctypes.create_string_buffer(request)
             written = wintypes.DWORD()
-            if not self._kernel32.WriteFile(self._ctl, request, len(request), ctypes.byref(written), None):
+            if not self._kernel32.WriteFile(self._ctl, request_buffer, len(request), ctypes.byref(written), None):
                 raise self._error("WriteFile ProxyBridgeCtl")
             if written.value != len(request):
                 raise ProxyBridgeError("ProxyBridge control pipe accepted an incomplete request")

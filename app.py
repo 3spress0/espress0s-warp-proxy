@@ -386,6 +386,9 @@ async def initialize():
         log("SOCKS5 upstream enabled: socks5://" + proxy.upstream[0] + ":" + str(proxy.upstream[1]))
 
     await refresh_mode()
+    if routing_mode in ("proxy", "bridge") and warp_mode and mode_is_local_proxy(warp_mode):
+        proxy.upstream = ("127.0.0.1", config["warp_proxy_port"])
+        log("Routing mode " + routing_mode_label(routing_mode) + ": local proxy upstream set to WARP SOCKS5.")
 
     while True:
         await check_and_stop(lambda: check_warp(force=True), proxy, lambda: stop_proxy(automatic=True), log)
@@ -639,8 +642,6 @@ def alive_launched():
 
 
 async def cleanup_bridge_routes():
-    if not bridge.rules:
-        return
     active = {name.casefold() for process, name in launched_executables.items()
               if process.poll() is None and launched_modes.get(process) == "bridge"}
     for name in list(bridge.rules):
@@ -729,10 +730,19 @@ async def launch_app(command):
             await asyncio.to_thread(bridge.ensure_route, executable, port)
         except Exception as error:
             log("ProxyBridge launch preparation failed: " + str(error))
+            try:
+                await asyncio.to_thread(bridge.close)
+            except Exception as cleanup_error:
+                log("Could not clean up ProxyBridge after launch preparation failed: " + str(cleanup_error))
             events.put(("toast", "ProxyBridge unavailable - see diagnostics"))
             return
     else:
-        executable = executable_name(command)
+        try:
+            executable = executable_name(command)
+        except Exception as error:
+            log("Could not resolve launch executable: " + str(error))
+            events.put(("toast", "Invalid launch command"))
+            return
     try:
         process = launch(command, port, use_proxy_env=(routing_mode == "proxy"),
                          clear_proxy_env=(routing_mode == "bridge"))
@@ -756,6 +766,7 @@ async def launch_app(command):
                 if not any(name.casefold() == executable.casefold() and proc.poll() is None
                            for proc, name in launched_executables.items()):
                     await asyncio.to_thread(bridge.remove_route, executable)
+                    await cleanup_bridge_routes()
             except Exception as cleanup_error:
                 log("Could not remove unused ProxyBridge rule: " + str(cleanup_error))
         log("Launch failed: " + str(error))
@@ -993,6 +1004,12 @@ def routing_mode_label(mode):
     return {"proxy": "Proxy", "full": "Full WARP", "bridge": "ProxyBridge"}[mode]
 
 
+def routing_mode_ready(mode):
+    if mode == "full":
+        return current_status == "connected" and warp_mode and mode_routes_traffic(warp_mode) is True
+    return current_status == "connected" and warp_mode and mode_is_local_proxy(warp_mode) and proxy.server is not None
+
+
 def open_routing_mode():
     if warp_command_busy or current_status in ("connecting", "disconnecting"):
         toast("WARP is busy")
@@ -1016,7 +1033,7 @@ def open_routing_mode():
 
     def apply():
         target = choice.get()
-        if target == routing_mode:
+        if target == routing_mode and routing_mode_ready(target):
             win.destroy()
             return
         apps = len(alive_launched())
@@ -1037,7 +1054,7 @@ def open_routing_mode():
 
 async def change_routing_mode(target):
     global routing_mode
-    if target not in ("proxy", "full", "bridge") or target == routing_mode:
+    if target not in ("proxy", "full", "bridge") or (target == routing_mode and routing_mode_ready(target)):
         return
     if warp_command_busy or operation_lock is None or operation_lock.locked():
         events.put(("toast", "WARP is busy"))
@@ -1051,7 +1068,14 @@ async def change_routing_mode(target):
             if not (warp_mode and mode_is_local_proxy(warp_mode)):
                 await proxy_only_action()
                 await refresh_mode()
-            if not await check_warp(force=True) or not (warp_mode and mode_is_local_proxy(warp_mode)):
+            if not await check_warp(force=True):
+                async with cli_lock:
+                    result = await asyncio.to_thread(warp.invoke, "connect")
+                log("WARP connect: " + result)
+                if not await wait_for_status("connected", 60):
+                    raise RuntimeError("WARP did not report connected within 60 seconds")
+                await refresh_mode()
+            if not (warp_mode and mode_is_local_proxy(warp_mode)):
                 raise RuntimeError("WARP did not enter Local proxy mode")
             proxy.upstream = ("127.0.0.1", config["warp_proxy_port"])
             if proxy.server is None:
@@ -1064,6 +1088,12 @@ async def change_routing_mode(target):
                 await refresh_mode()
             if not warp_mode or mode_routes_traffic(warp_mode) is not True:
                 raise RuntimeError("WARP is not in a full-tunnel mode. Select Traffic and DNS or Traffic only in WARP settings.")
+            if not await check_warp(force=True):
+                async with cli_lock:
+                    result = await asyncio.to_thread(warp.invoke, "connect")
+                log("WARP connect: " + result)
+                if not await wait_for_status("connected", 60):
+                    raise RuntimeError("WARP did not report connected within 60 seconds")
             if proxy.server is not None:
                 await stop_proxy(close_apps=False)
         if previous == "bridge" and target != "bridge" and bridge.connected:

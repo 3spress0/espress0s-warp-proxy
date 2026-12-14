@@ -449,9 +449,10 @@ async def reconnect_action():
         suppress_ip_refresh = True
         events.put(("warp_busy", True))
         proxy_was_running = proxy.server is not None
-        proxy_was_port = proxy.server.sockets[0].getsockname()[1] if proxy_was_running else None
         active_apps = alive_launched()
-        reconnect_apps = proxy_was_running or routing_mode == "full"
+        restore_local_proxy = proxy_was_running or (bool(active_apps) and routing_mode in ("proxy", "bridge"))
+        proxy_was_port = proxy.server.sockets[0].getsockname()[1] if proxy_was_running else port_value if restore_local_proxy else None
+        reconnect_apps = restore_local_proxy or routing_mode == "full"
         apps_to_restart = []
         try:
             if active_apps:
@@ -493,7 +494,7 @@ async def reconnect_action():
             log("WARP connect: " + result)
             if not await wait_for_status("connected", 60):
                 raise RuntimeError("WARP did not report connected within 60 seconds")
-            if proxy_was_running and proxy_was_port is not None:
+            if restore_local_proxy and proxy_was_port is not None:
                 await start_proxy(proxy_was_port)
                 if proxy.server is None:
                     raise RuntimeError("The local proxy did not restart")
@@ -1124,7 +1125,8 @@ def warp_toggle():
 
 def confirm_reconnect():
     apps = alive_launched()
-    restart_apps = should_restart_launched_apps(proxy_port is not None or routing_mode == "full")
+    restore_local_proxy = proxy_port is not None or (bool(apps) and routing_mode in ("proxy", "bridge"))
+    restart_apps = should_restart_launched_apps(restore_local_proxy or routing_mode == "full")
     messages = []
     if active_connections:
         messages.append(str(active_connections) + " active proxy connection(s) will be closed.")

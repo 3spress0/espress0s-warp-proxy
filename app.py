@@ -981,6 +981,96 @@ def toggle_reconnect_apps():
     reconnect_apps_mode = modes[(modes.index(reconnect_apps_mode) + 1) % len(modes)]
     toast("Reconnect apps: " + reconnect_apps_label())
 
+def routing_mode_label(mode):
+    return {"proxy": "Proxy", "full": "Full WARP", "bridge": "ProxyBridge"}[mode]
+
+
+def open_routing_mode():
+    if warp_command_busy or current_status in ("connecting", "disconnecting"):
+        toast("WARP is busy")
+        return
+    win = dark_window("Routing mode", "500x330")
+    win.resizable(False, False)
+    tk.Label(win, text="Choose how EWP-launched apps are routed", bg=BG, fg=TEXT,
+             font=("Segoe UI", 11, "bold")).pack(anchor="w", padx=20, pady=(18, 8))
+    choice = tk.StringVar(value=routing_mode)
+    options = [
+        ("proxy", "Proxy", "Uses EWP's local HTTP proxy through proxy environment variables. Apps can ignore them."),
+        ("full", "Full WARP", "Uses the Cloudflare WARP tunnel for all device traffic, not only EWP-launched apps."),
+        ("bridge", "ProxyBridge", "Intercepts TCP connections by executable name, even when the app ignores proxy settings. UDP can go direct."),
+    ]
+    for value, label, description in options:
+        row = tk.Frame(win, bg=BG)
+        row.pack(fill="x", padx=20, pady=5)
+        ttk.Radiobutton(row, text=label, value=value, variable=choice).pack(anchor="w")
+        tk.Label(row, text=description, bg=BG, fg=MUTED, font=("Segoe UI", 9),
+                 justify="left", wraplength=440).pack(anchor="w", padx=(24, 0), pady=(2, 0))
+
+    def apply():
+        target = choice.get()
+        if target == routing_mode:
+            win.destroy()
+            return
+        apps = len(alive_launched())
+        messages = []
+        if apps:
+            messages.append(str(apps) + " EWP-launched app(s) will be closed before switching.")
+        if active_connections:
+            messages.append(str(active_connections) + " active proxy connection(s) will be closed.")
+        messages.append("WARP mode and the local proxy will be adjusted to match the selected routing mode.")
+        if not messagebox.askyesno("Change routing mode", "\n\n".join(messages) + "\n\nContinue?"):
+            return
+        submit(change_routing_mode(target))
+        win.destroy()
+
+    ttk.Button(win, text="Apply", style="Accent.TButton", command=apply).pack(anchor="e", padx=20, pady=(12, 16))
+    win.bind("<Escape>", lambda e: win.destroy())
+
+
+async def change_routing_mode(target):
+    global routing_mode
+    if target not in ("proxy", "full", "bridge") or target == routing_mode:
+        return
+    if warp_command_busy or operation_lock is None or operation_lock.locked():
+        events.put(("toast", "WARP is busy"))
+        return
+    previous = routing_mode
+    try:
+        await close_launched(force=True)
+        await cleanup_bridge_routes()
+        await refresh_mode()
+        if target in ("proxy", "bridge"):
+            if not (warp_mode and mode_is_local_proxy(warp_mode)):
+                await proxy_only_action()
+                await refresh_mode()
+            if not await check_warp(force=True) or not (warp_mode and mode_is_local_proxy(warp_mode)):
+                raise RuntimeError("WARP did not enter Local proxy mode")
+            proxy.upstream = ("127.0.0.1", config["warp_proxy_port"])
+            if proxy.server is None:
+                await start_proxy(port_value)
+            if proxy.server is None:
+                raise RuntimeError("The EWP local proxy did not start")
+        else:
+            if warp_mode and mode_is_local_proxy(warp_mode):
+                await proxy_only_action()
+                await refresh_mode()
+            if not warp_mode or mode_routes_traffic(warp_mode) is not True:
+                raise RuntimeError("WARP is not in a full-tunnel mode. Select Traffic and DNS or Traffic only in WARP settings.")
+            if proxy.server is not None:
+                await stop_proxy(close_apps=False)
+        if previous == "bridge" and target != "bridge" and bridge.connected:
+            await asyncio.to_thread(bridge.close)
+        routing_mode = target
+        config["routing_mode"] = target
+        save_settings()
+        events.put(("routing_mode", target))
+        events.put(("toast", "Routing mode: " + routing_mode_label(target)))
+        log("Routing mode changed from " + routing_mode_label(previous) + " to " + routing_mode_label(target) + ".")
+    except Exception as error:
+        log("Routing mode change failed: " + str(error))
+        events.put(("toast", "Routing mode change failed - see diagnostics"))
+
+
 def warp_toggle():
     if warp_command_busy or current_status in ("connecting", "disconnecting"):
         toast("WARP is busy")

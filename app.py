@@ -1203,10 +1203,16 @@ def open_port_dialog():
     win.grab_set()
 
 def open_launcher():
-    win = dark_window("Launch app", "560x190")
+    descriptions = {
+        "proxy": "Sets HTTP_PROXY and HTTPS_PROXY for the launched child process. Apps can ignore these settings.",
+        "full": "Launches the app normally. The full WARP tunnel routes all device traffic, not only this app.",
+        "bridge": "ProxyBridge transparently routes this executable's TCP traffic. UDP can go direct, and other instances with the same executable name also match. Select a direct .exe, not a .cmd or shell command.",
+    }
+    win = dark_window("Launch app", "560x220" if routing_mode == "bridge" else "560x190")
     win.resizable(True, False)
-    tk.Label(win, text="Launch an app through the proxy", bg=BG, fg=TEXT, font=("Segoe UI", 11, "bold")).pack(anchor="w", padx=20, pady=(18, 2))
-    tk.Label(win, text="Sets proxy environment variables for that process only. Apps may ignore them.", bg=BG, fg=MUTED, font=("Segoe UI", 9)).pack(anchor="w", padx=20)
+    tk.Label(win, text="Launch an app - " + routing_mode_label(routing_mode), bg=BG, fg=TEXT, font=("Segoe UI", 11, "bold")).pack(anchor="w", padx=20, pady=(18, 2))
+    tk.Label(win, text=descriptions[routing_mode], bg=BG, fg=MUTED, font=("Segoe UI", 9),
+             wraplength=520, justify="left").pack(anchor="w", padx=20)
     row = tk.Frame(win, bg=BG)
     row.pack(fill="x", padx=20, pady=14)
     box = ttk.Combobox(row, font=("Consolas", 10), values=command_history)
@@ -1215,8 +1221,8 @@ def open_launcher():
     box.focus_set()
 
     def browse():
-        path = filedialog.askopenfilename(parent=win, title="Choose an application",
-                                          filetypes=[("Programs", "*.exe *.bat *.cmd"), ("All files", "*.*")])
+        filters = [("Windows executable", "*.exe")] if routing_mode == "bridge" else [("Programs", "*.exe *.bat *.cmd"), ("All files", "*.*")]
+        path = filedialog.askopenfilename(parent=win, title="Choose an application", filetypes=filters)
         if path:
             box.set('"' + path + '"' if " " in path else path)
 
@@ -1234,14 +1240,15 @@ def open_launcher():
 def open_about():
     messagebox.showinfo("About & limits", (
         f"Espress0's WARP Proxy  v{APP_VERSION}\n\n"
-        "WARP in Traffic and DNS or Traffic only mode tunnels every app, including Firefox, "
-        "even when that app has no proxy settings. Use the proxy-only WARP menu action to switch "
-        "WARP to Local proxy mode; then only apps pointed at this local proxy use WARP.\n\n"
-        "Not a kill switch: WARP can drop between status checks and traffic can leak.\n\n"
+        "Proxy mode sets proxy environment variables for apps launched by EWP. Apps can ignore them.\n\n"
+        "Full WARP mode tunnels device traffic when WARP is in a full-tunnel mode.\n\n"
+        "ProxyBridge mode uses the installed ProxyBridge service to intercept TCP connections by executable name. "
+        "Rules are not PID-specific, so other processes with the same executable name also match. UDP may go direct "
+        "when the upstream is HTTP.\n\n"
+        "Not a kill switch: WARP or the local proxy can fail between status checks.\n\n"
         "'Connected' or an IP check does not prove a destination or DNS lookup uses WARP.\n\n"
         "Reconnecting does not guarantee a different egress IP.\n\n"
-        "The proxy is unauthenticated on localhost; other local programs can use it.\n\n"
-        "Apps can ignore proxy settings and connect directly."))
+        "The local proxy is unauthenticated on localhost; other local programs can use it."))
 
 #diagnostics window + log rendering
 def classify(message):

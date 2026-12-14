@@ -37,6 +37,19 @@ class LauncherCommandTests(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertEqual(launcher._with_standalone(command), command)
 
+    def test_executable_name_uses_windows_path(self):
+        with patch("launcher.os.name", "nt"):
+            self.assertEqual(launcher.executable_name('"C:\\Program Files\\OpenCode\\opencode.exe" --standalone'), "opencode.exe")
+
+    @patch.dict("launcher.os.environ", {"HTTP_PROXY": "http://inherited:8080", "NO_PROXY": "localhost"}, clear=True)
+    @patch("launcher.subprocess.Popen")
+    def test_launch_can_clear_inherited_proxy_environment(self, popen):
+        launcher.launch("example.exe", 8080, use_proxy_env=False, clear_proxy_env=True)
+        args, kwargs = popen.call_args
+        self.assertNotIn("HTTP_PROXY", kwargs["env"])
+        self.assertNotIn("NO_PROXY", kwargs["env"])
+        self.assertFalse(kwargs["shell"])
+
     @patch("launcher.subprocess.Popen")
     def test_launch_passes_proxy_environment(self, popen):
         launcher.launch("opencode", 8080)

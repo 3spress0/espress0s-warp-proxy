@@ -450,11 +450,12 @@ async def reconnect_action():
         events.put(("warp_busy", True))
         proxy_was_running = proxy.server is not None
         proxy_was_port = proxy.server.sockets[0].getsockname()[1] if proxy_was_running else None
+        active_apps = alive_launched()
+        reconnect_apps = proxy_was_running or routing_mode == "full"
         apps_to_restart = []
         try:
-            if proxy_was_running:
-                active_apps = alive_launched()
-                if should_restart_launched_apps(proxy_was_running):
+            if active_apps:
+                if should_restart_launched_apps(reconnect_apps):
                     for process in active_apps:
                         command = launched_commands.get(process)
                         if not command:
@@ -478,6 +479,7 @@ async def reconnect_action():
                         log(str(len(active_apps)) + " Bridge-routed app(s) remain open; their TCP connections stay intercepted but cannot connect while the local proxy restarts.")
                     else:
                         log(str(len(active_apps)) + " launched app(s) were left running and may connect directly while the proxy reconnects.")
+            if proxy_was_running:
                 await stop_proxy(close_apps=False)
             if await check_warp(force=True):
                 log("Reconnecting WARP to request a new egress IP.")
@@ -495,6 +497,7 @@ async def reconnect_action():
                 await start_proxy(proxy_was_port)
                 if proxy.server is None:
                     raise RuntimeError("The local proxy did not restart")
+            if apps_to_restart:
                 for command in apps_to_restart:
                     try:
                         await launch_app(command)
@@ -512,7 +515,7 @@ async def reconnect_action():
     await refresh_ips()
 
 
-async def proxy_only_action():
+async def proxy_only_action(target_mode=None):
     # Switch between WARP's system-wide tunnel and Local proxy mode. In Local
     # proxy mode only traffic sent to this app's HTTP proxy reaches WARP.
     global proxy_only_previous_mode, proxy_only_previous_upstream, proxy_only_previous_upstream_known, suppress_ip_refresh
@@ -556,7 +559,7 @@ async def proxy_only_action():
                 proxy_only_previous_upstream_known = True
                 log("Local proxy upstream: socks5://127.0.0.1:" + str(config["warp_proxy_port"]))
             else:
-                target = proxy_only_previous_mode or "warp"
+                target = target_mode or proxy_only_previous_mode or "warp"
                 async with cli_lock:
                     result = await asyncio.to_thread(warp.set_mode, target)
                 log("WARP mode " + target + ": " + result)
@@ -1084,7 +1087,7 @@ async def change_routing_mode(target):
                 raise RuntimeError("The EWP local proxy did not start")
         else:
             if warp_mode and mode_is_local_proxy(warp_mode):
-                await proxy_only_action()
+                await proxy_only_action(target_mode="warp")
                 await refresh_mode()
             if not warp_mode or mode_routes_traffic(warp_mode) is not True:
                 raise RuntimeError("WARP is not in a full-tunnel mode. Select Traffic and DNS or Traffic only in WARP settings.")
@@ -1121,7 +1124,7 @@ def warp_toggle():
 
 def confirm_reconnect():
     apps = alive_launched()
-    restart_apps = should_restart_launched_apps(proxy_port is not None)
+    restart_apps = should_restart_launched_apps(proxy_port is not None or routing_mode == "full")
     messages = []
     if active_connections:
         messages.append(str(active_connections) + " active proxy connection(s) will be closed.")

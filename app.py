@@ -1440,7 +1440,10 @@ def apply_state():
         info2.config(text="")
     if routing_mode == "bridge":
         if warp_mode and connected and mode_is_local_proxy(warp_mode) and running:
-            text, color = ("ProxyBridge \u2022 selected executable TCP uses WARP; UDP may go direct", GREEN)
+            if bridge.connected:
+                text, color = ("ProxyBridge \u2022 executable TCP is intercepted; UDP may go direct", GREEN)
+            else:
+                text, color = ("ProxyBridge \u2022 local proxy ready; service connects when an app launches", MUTED)
         else:
             text, color = ("ProxyBridge \u2022 requires WARP Local proxy and EWP proxy", AMBER)
     elif routing_mode == "full":

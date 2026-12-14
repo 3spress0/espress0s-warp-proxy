@@ -29,7 +29,7 @@ from ip_diagnostics import warp_adapter, fetch_ip, fetch_ip_via_proxy, ipv6_pref
 from proxy import LocalProxy
 from warp import Warp, describe_mode, mode_is_local_proxy, mode_routes_traffic
 
-APP_VERSION = "2.7.0"
+APP_VERSION = "2.8.0"
 
 #colours
 BG = "#101615"

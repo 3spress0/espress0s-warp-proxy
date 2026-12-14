@@ -103,11 +103,12 @@ class ProxyBridgeClient:
         self._advapi32 = None
         self._ctl = None
         self._evt = None
-        self._service_pid = None
+        self._service_process_id = None
         self._lock = threading.Lock()
         self._closed = threading.Event()
         self._reader = None
         self.config_id = None
+        self.proxy_port = None
         self.rules = {}
         self.started = False
 
@@ -154,6 +155,8 @@ class ProxyBridgeClient:
         a.QueryServiceStatusEx.restype = wintypes.BOOL
         a.StartServiceW.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.LPCWSTR)]
         a.StartServiceW.restype = wintypes.BOOL
+        a.CloseServiceHandle.argtypes = [wintypes.HANDLE]
+        a.CloseServiceHandle.restype = wintypes.BOOL
 
     def _error(self, operation, code=None):
         code = ctypes.get_last_error() if code is None else code
@@ -169,7 +172,7 @@ class ProxyBridgeClient:
             reason = ctypes.FormatError(code).strip() or "Unknown Windows error"
         return ProxyBridgeError(f"{operation} failed ({code}): {reason}")
 
-    def _service_pid(self):
+    def _query_service_pid(self):
         k, a = self._kernel32, self._advapi32
         scm = a.OpenSCManagerW(None, None, SC_MANAGER_CONNECT)
         if not scm:
@@ -207,8 +210,8 @@ class ProxyBridgeClient:
             return int(status.dwProcessId)
         finally:
             if service:
-                k.CloseHandle(service)
-            k.CloseHandle(scm)
+                a.CloseServiceHandle(service)
+            a.CloseServiceHandle(scm)
 
     def _open_pipe(self, name, access):
         handle = self._kernel32.CreateFileW(
@@ -224,7 +227,7 @@ class ProxyBridgeClient:
         pid = wintypes.ULONG()
         if not self._kernel32.GetNamedPipeServerProcessId(handle, ctypes.byref(pid)):
             raise self._error("GetNamedPipeServerProcessId")
-        if int(pid.value) != self._service_pid:
+        if int(pid.value) != self._service_process_id:
             raise ProxyBridgeError("Named pipe server does not match the ProxyBridgeSvc Windows service")
         mode = wintypes.DWORD(PIPE_READMODE_MESSAGE)
         if not self._kernel32.SetNamedPipeHandleState(handle, ctypes.byref(mode), None, None):
@@ -235,7 +238,7 @@ class ProxyBridgeClient:
             return
         self._load_apis()
         self._closed.clear()
-        self._service_pid = self._service_pid()
+        self._service_process_id = self._query_service_pid()
         try:
             self._ctl = self._open_pipe(PB_PIPE_CTL, GENERIC_READ | GENERIC_WRITE)
             self._verify_pipe(self._ctl)
@@ -308,14 +311,17 @@ class ProxyBridgeClient:
         if self.config_id is None:
             request = (_pack_u32(PBOP_ADD_PROXY) + _pack_u32(0) + _pack_string("127.0.0.1")
                        + _pack_u32(port) + _pack_string("") + _pack_string("") + _pack_u32(1))
-        else:
+            config_id = _uint_response(self._exchange(request))
+            if not config_id:
+                raise ProxyBridgeError("ProxyBridge could not configure EWP's local HTTP proxy")
+            self.config_id = config_id
+        elif self.proxy_port != port:
             request = (_pack_u32(PBOP_EDIT_PROXY) + _pack_u32(self.config_id) + _pack_u32(0)
                        + _pack_string("127.0.0.1") + _pack_u32(port) + _pack_string("")
                        + _pack_string("") + _pack_u32(1))
-        config_id = _uint_response(self._exchange(request))
-        if not config_id:
-            raise ProxyBridgeError("ProxyBridge could not configure EWP's local HTTP proxy")
-        self.config_id = config_id
+            if not _uint_response(self._exchange(request)):
+                raise ProxyBridgeError("ProxyBridge could not update EWP's local HTTP proxy")
+        self.proxy_port = port
 
     def ensure_route(self, executable, port):
         if not executable or executable in (".", "..") or any(c in executable for c in '\\/:*?"<>|'):
@@ -381,6 +387,7 @@ class ProxyBridgeClient:
                 except Exception as error:
                     self.log("Could not remove ProxyBridge proxy configuration: " + str(error))
                 self.config_id = None
+                self.proxy_port = None
         finally:
             self._close_handles()
             self.log("Disconnected from ProxyBridgeSvc")

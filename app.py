@@ -471,7 +471,10 @@ async def reconnect_action():
                     if apps_to_restart:
                         log("Closed " + str(len(apps_to_restart)) + " launched app(s) for restart after WARP reconnect.")
                 elif active_apps:
-                    log(str(len(active_apps)) + " launched app(s) were left running and may connect directly while the proxy reconnects.")
+                    if routing_mode == "bridge":
+                        log(str(len(active_apps)) + " Bridge-routed app(s) remain open; their TCP connections stay intercepted but cannot connect while the local proxy restarts.")
+                    else:
+                        log(str(len(active_apps)) + " launched app(s) were left running and may connect directly while the proxy reconnects.")
                 await stop_proxy(close_apps=False)
             if await check_warp(force=True):
                 log("Reconnecting WARP to request a new egress IP.")
@@ -689,11 +692,16 @@ async def stop_proxy(automatic=False, close_apps=True):
         #A WARP status blip should not force-kill the user's apps. Warn instead;
         #manual stops and quitting still close them (after confirmation).
         if alive_launched():
-            log("WARP changed unexpectedly; launched apps were left running and may now connect directly.")
-            events.put(("toast", "WARP changed \u2022 launched apps may go direct"))
+            if routing_mode == "bridge":
+                log("WARP changed unexpectedly; ProxyBridge still intercepts selected TCP traffic, but the local proxy is unavailable.")
+                events.put(("toast", "WARP changed • Bridge connections paused"))
+            else:
+                log("WARP changed unexpectedly; launched apps were left running and may now connect directly.")
+                events.put(("toast", "WARP changed • launched apps may go direct"))
         return
     if close_apps:
-        await close_launched()
+        await close_launched(force=routing_mode == "bridge")
+
 
 
 async def launch_app(command):
@@ -1090,7 +1098,8 @@ def confirm_reconnect():
     if apps and restart_apps:
         messages.append(str(len(apps)) + " launched app(s) will be closed and restarted after reconnect.")
     elif apps:
-        messages.append(str(len(apps)) + " launched app(s) will remain open and may connect directly while the proxy is unavailable.")
+        messages.append(str(len(apps)) + (" Bridge-routed app(s) will remain open; their TCP connections stay intercepted but pause while the proxy is unavailable."
+                                          if routing_mode == "bridge" else " launched app(s) will remain open and may connect directly while the proxy is unavailable."))
     return not messages or messagebox.askyesno("Reconnect WARP", "\n\n".join(messages) + "\n\nContinue?")
 
 def reconnect_toggle():

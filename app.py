@@ -178,6 +178,7 @@ launched_commands = {}
 close_launched_apps = True #session toggle in the menu
 reconnect_apps_mode = "follow" #follow, always or never
 routing_mode = config["routing_mode"]
+routing_mode_busy = False
 launched_executables = {}
 launched_modes = {}
 port_value = config["port"]
@@ -710,6 +711,9 @@ async def stop_proxy(automatic=False, close_apps=True):
 
 
 async def launch_app(command):
+    if routing_mode_busy:
+        events.put(("toast", "Routing mode is changing"))
+        return
     if not await check_warp(force=True):
         log("Cannot launch: WARP is not connected.")
         events.put(("toast", "Connect WARP first"))
@@ -1015,7 +1019,7 @@ def routing_mode_ready(mode):
 
 
 def open_routing_mode():
-    if warp_command_busy or current_status in ("connecting", "disconnecting"):
+    if routing_mode_busy or warp_command_busy or current_status in ("connecting", "disconnecting"):
         toast("WARP is busy")
         return
     win = dark_window("Routing mode", "500x330")
@@ -1057,12 +1061,13 @@ def open_routing_mode():
 
 
 async def change_routing_mode(target):
-    global routing_mode
+    global routing_mode, routing_mode_busy
     if target not in ("proxy", "full", "bridge") or (target == routing_mode and routing_mode_ready(target)):
         return
-    if warp_command_busy or operation_lock is None or operation_lock.locked():
+    if routing_mode_busy or warp_command_busy or operation_lock is None or operation_lock.locked():
         events.put(("toast", "WARP is busy"))
         return
+    routing_mode_busy = True
     previous = routing_mode
     try:
         await close_launched(force=True)
@@ -1111,10 +1116,12 @@ async def change_routing_mode(target):
     except Exception as error:
         log("Routing mode change failed: " + str(error))
         events.put(("toast", "Routing mode change failed - see diagnostics"))
+    finally:
+        routing_mode_busy = False
 
 
 def warp_toggle():
-    if warp_command_busy or current_status in ("connecting", "disconnecting"):
+    if routing_mode_busy or warp_command_busy or current_status in ("connecting", "disconnecting"):
         toast("WARP is busy")
         return
     if current_status == "connected":
@@ -1138,13 +1145,16 @@ def confirm_reconnect():
     return not messages or messagebox.askyesno("Reconnect WARP", "\n\n".join(messages) + "\n\nContinue?")
 
 def reconnect_toggle():
-    if warp_command_busy or current_status in ("connecting", "disconnecting"):
+    if routing_mode_busy or warp_command_busy or current_status in ("connecting", "disconnecting"):
         toast("WARP is busy")
         return
     if confirm_reconnect():
         submit(reconnect_action())
 
 def proxy_toggle():
+    if routing_mode_busy or warp_command_busy:
+        toast("WARP is busy")
+        return
     if proxy_port is not None:
         if confirm_close_connections("Stop proxy"):
             submit(stop_proxy())
@@ -1154,7 +1164,7 @@ def proxy_toggle():
         toast("Connect WARP first")
 
 def proxy_only_toggle():
-    if warp_command_busy or current_status in ("connecting", "disconnecting"):
+    if routing_mode_busy or warp_command_busy or current_status in ("connecting", "disconnecting"):
         toast("WARP is busy")
         return
     if not warp_mode:
@@ -1252,6 +1262,9 @@ def open_launcher():
         "full": "Launches the app normally. The full WARP tunnel routes all device traffic, not only this app.",
         "bridge": "ProxyBridge transparently routes this executable's TCP traffic. UDP can go direct, and other instances with the same executable name also match. Select a direct .exe, not a .cmd or shell command.",
     }
+    if routing_mode_busy:
+        toast("Routing mode is changing")
+        return
     win = dark_window("Launch app", "560x220" if routing_mode == "bridge" else "560x190")
     win.resizable(True, False)
     tk.Label(win, text="Launch an app - " + routing_mode_label(routing_mode), bg=BG, fg=TEXT, font=("Segoe UI", 11, "bold")).pack(anchor="w", padx=20, pady=(18, 2))
@@ -1634,7 +1647,7 @@ def show_menu(_event=None):
         close_menu()
         return
     running = proxy_port is not None
-    warp_ready = warp.path is not None and not warp_command_busy and current_status not in ("connecting", "disconnecting")
+    warp_ready = warp.path is not None and not routing_mode_busy and not warp_command_busy and current_status not in ("connecting", "disconnecting")
     items = [("Launch app\u2026", open_launcher, running or (routing_mode == "full" and current_status == "connected")),
              ("Routing mode: " + routing_mode_label(routing_mode), open_routing_mode, warp_ready),
              ("Copy proxy URL", copy_url, running),

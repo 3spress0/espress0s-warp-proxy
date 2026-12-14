@@ -1381,13 +1381,23 @@ def apply_state():
         info1.pack_forget()
     if not running:
         info2.config(text="")
-    if warp_mode and connected and mode_is_local_proxy(warp_mode):
+    if routing_mode == "bridge":
+        if warp_mode and connected and mode_is_local_proxy(warp_mode) and running:
+            text, color = ("ProxyBridge \u2022 selected executable TCP uses WARP; UDP may go direct", GREEN)
+        else:
+            text, color = ("ProxyBridge \u2022 requires WARP Local proxy and EWP proxy", AMBER)
+    elif routing_mode == "full":
+        if warp_mode and connected and mode_routes_traffic(warp_mode) is True:
+            text, color = ("Full WARP \u2022 all device traffic uses WARP", GREEN)
+        else:
+            text, color = ("Full WARP \u2022 full-tunnel mode required", AMBER)
+    elif warp_mode and connected and mode_is_local_proxy(warp_mode):
         if not proxy.upstream:
             text, color = ("Local proxy mode \u2022 no SOCKS5 upstream", AMBER)
         elif running:
-            text, color = ("Proxy-only \u2022 selected apps use WARP", GREEN)
+            text, color = ("Proxy \u2022 selected apps use WARP", GREEN)
         else:
-            text, color = ("Proxy-only \u2022 local proxy off", MUTED)
+            text, color = ("Proxy \u2022 local proxy off", MUTED)
     elif warp_mode and connected and mode_routes_traffic(warp_mode) is True:
         text, color = (("All apps use WARP \u2022 SOCKS5 may fail", AMBER) if proxy.upstream
                        else ("All apps use WARP (Firefox too)", AMBER))
@@ -1402,7 +1412,7 @@ def apply_state():
                     fill=GREEN if running else MUTED)
 
 def update_ui():
-    global current_status, proxy_port, proxy_since, active_connections, warp_command_busy, warp_mode, tick
+    global current_status, proxy_port, proxy_since, active_connections, warp_command_busy, warp_mode, routing_mode, tick
     changed = False
     try:
         while True:
@@ -1458,6 +1468,9 @@ def update_ui():
                 if messagebox.askyesno("Update available",
                                        f"Espress0's WARP Proxy {tag} is available (you have v{APP_VERSION}).\n\nOpen the release page?"):
                     webbrowser.open(url)
+            elif kind == "routing_mode":
+                routing_mode = value
+                changed = True
             elif kind == "toast":
                 toast(value)
             elif kind == "log":
@@ -1578,13 +1591,13 @@ def show_menu(_event=None):
         return
     running = proxy_port is not None
     warp_ready = warp.path is not None and not warp_command_busy and current_status not in ("connecting", "disconnecting")
-    items = [("Launch app\u2026", open_launcher, running), ("Copy proxy URL", copy_url, running),
+    items = [("Launch app\u2026", open_launcher, running or (routing_mode == "full" and current_status == "connected")),
+             ("Routing mode: " + routing_mode_label(routing_mode), open_routing_mode, warp_ready),
+             ("Copy proxy URL", copy_url, running),
              ("Port: " + str(port_value) + "\u2026", open_port_dialog, True),
              ("Copy PowerShell env", copy_env, running),
              ("Close apps with proxy: " + ("On" if close_launched_apps else "Off"), toggle_close_launched, True),
-              ("Reconnect apps: " + reconnect_apps_label(), toggle_reconnect_apps, True), None,
-             ("Restore full-tunnel WARP" if warp_mode and mode_is_local_proxy(warp_mode) else "Use proxy-only WARP",
-              proxy_only_toggle, warp_ready),
+             ("Reconnect apps: " + reconnect_apps_label(), toggle_reconnect_apps, True), None,
              ("WARP IP details", lambda: open_window(ip_win), True), ("Reconnect & check IP", reconnect_toggle, warp_ready),
              ("Diagnostics", open_diagnostics, True), ("Check for updates", lambda: submit(update_check()), True),
              ("About & limits", open_about, True), None, ("Quit", close_app, True)]

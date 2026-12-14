@@ -659,14 +659,25 @@ async def cleanup_bridge_routes():
         await asyncio.to_thread(bridge.close)
 
 def kill_tree(process):
+    if process.poll() is not None:
+        return True
     try:
         if os.name == "nt":
-            subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"], capture_output=True, timeout=10,
-                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            result = subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"], capture_output=True, timeout=10,
+                                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            if result.returncode and process.poll() is None:
+                log("taskkill could not close process " + str(process.pid) + ": " + result.stderr.decode(errors="replace").strip())
         else:
             process.kill()
+        try:
+            process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            log("Process " + str(process.pid) + " is still running after the close request.")
+            return False
+        return process.poll() is not None
     except Exception as error:
         log("Could not close process " + str(process.pid) + ": " + str(error))
+        return process.poll() is not None
 
 async def close_launched(force=False):
     alive = alive_launched()
@@ -678,12 +689,19 @@ async def close_launched(force=False):
         log(str(len(alive)) + " launched app(s) were left running. " + warning)
         events.put(("toast", "Launched apps remain open"))
         return
+    failed = []
     for process in alive:
-        await asyncio.to_thread(kill_tree, process)
+        if not await asyncio.to_thread(kill_tree, process):
+            failed.append(str(process.pid))
+            continue
         launched_commands.pop(process, None)
         launched_executables.pop(process, None)
         launched_modes.pop(process, None)
     await cleanup_bridge_routes()
+    if failed:
+        log("Could not confirm termination of process(es): " + ", ".join(failed) + ". Their ProxyBridge rules were retained.")
+        events.put(("toast", "Some apps are still running; see diagnostics"))
+        raise RuntimeError("Could not terminate all launched applications")
     log("Closed " + str(len(alive)) + " launched app(s).")
     events.put(("toast", "Closed " + str(len(alive)) + " launched app(s)"))
 
@@ -1549,7 +1567,12 @@ def close_app():
         return
 
     async def cleanup():
-        await close_launched(force=routing_mode == "bridge")
+        try:
+            await close_launched(force=routing_mode == "bridge")
+        except Exception as error:
+            log("EWP will remain open because a launched process could not be closed: " + str(error))
+            events.put(("toast", "Could not close all launched apps; EWP remains active"))
+            return
         await asyncio.to_thread(bridge.close)
         await proxy.stop()
         current = asyncio.current_task()

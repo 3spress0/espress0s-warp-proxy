@@ -40,7 +40,7 @@ def executable_name(command):
         raise ValueError("Invalid launch command: " + str(error))
     if not args:
         raise ValueError("Enter a launch command")
-    executable = args[0].strip("\\\"'")
+    executable = args[0].strip("\"'")
     resolved = shutil.which(executable) or executable
     return ntpath.basename(resolved.replace("/", "\\"))
 

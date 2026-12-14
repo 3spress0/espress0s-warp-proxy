@@ -1170,6 +1170,9 @@ def reconnect_toggle():
         submit(reconnect_action())
 
 def proxy_toggle():
+    if routing_mode == "full":
+        toast("The local proxy is not used in Full WARP mode")
+        return
     if routing_mode_busy or warp_command_busy:
         toast("WARP is busy")
         return
@@ -1439,7 +1442,7 @@ def fmt_uptime(seconds):
 def apply_state():
     running = proxy_port is not None
     connected = current_status == "connected"
-    busy = warp_command_busy or current_status in ("connecting", "disconnecting")
+    busy = routing_mode_busy or warp_command_busy or current_status in ("connecting", "disconnecting")
     main_switch.set("busy" if busy else "on" if connected else "off")
     text, color = {
         "connected": ("Connected", TEXT), "connecting": ("Connecting\u2026", AMBER),
@@ -1484,8 +1487,9 @@ def apply_state():
     else:
         text, color = ("", AMBER)
     info3.config(text=text, fg=color)
-    proxy_switch.set("on" if running else "off", dim=not connected and not running)
-    card.itemconfig(card_sub, text=("Listening on 127.0.0.1:" + str(proxy_port)) if running
+    proxy_switch.set("on" if running else "off", dim=routing_mode == "full" or (not connected and not running))
+    card.itemconfig(card_sub, text="Not used in Full WARP mode" if routing_mode == "full"
+                    else ("Listening on 127.0.0.1:" + str(proxy_port)) if running
                     else "Off" if connected else "Needs WARP connected",
                     fill=GREEN if running else MUTED)
 

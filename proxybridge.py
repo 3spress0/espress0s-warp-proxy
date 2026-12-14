@@ -325,7 +325,8 @@ class ProxyBridgeClient:
         self.proxy_port = port
 
     def ensure_route(self, executable, port):
-        if not executable or executable in (".", "..") or any(c in executable for c in '\\/:*?"<>|'):
+        if (not executable or executable.casefold() in ("cmd.exe", "powershell.exe", "pwsh.exe", "wscript.exe", "cscript.exe")
+                or executable in (".", "..") or any(c in executable for c in '\\/:*?"<>|')):
             raise ValueError("Select a Windows executable, not a command shell or path")
         self.connect()
         self._add_or_update_proxy(port)

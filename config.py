@@ -5,7 +5,7 @@ from pathlib import Path
 
 from socks5 import parse_url
 
-DEFAULTS = {"port": 8080, "poll_seconds": 2, "command": "", "upstream_socks5": "", "warp_proxy_port": 40000}
+DEFAULTS = {"port": 8080, "poll_seconds": 2, "command": "", "upstream_socks5": "", "warp_proxy_port": 40000, "routing_mode": "proxy"}
 APP_DIR = "Espress0-WARP-Proxy"
 
 

@@ -463,12 +463,8 @@ async def reconnect_action():
                         if not command:
                             log("Could not relaunch process " + str(process.pid) + ": original command was not recorded.")
                             continue
-                        await asyncio.to_thread(kill_tree, process)
-                        try:
-                            await asyncio.to_thread(process.wait, 10)
-                        except subprocess.TimeoutExpired:
-                            log("Could not confirm process " + str(process.pid) + " exited; it will not be restarted.")
-                            continue
+                        if not await asyncio.to_thread(kill_tree, process):
+                            raise RuntimeError("Could not confirm process " + str(process.pid) + " exited; reconnect was aborted before disconnecting WARP.")
                         launched_commands.pop(process, None)
                         launched_executables.pop(process, None)
                         launched_modes.pop(process, None)

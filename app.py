@@ -475,8 +475,10 @@ async def reconnect_action():
                 elif active_apps:
                     if routing_mode == "bridge":
                         log(str(len(active_apps)) + " Bridge-routed app(s) remain open; their TCP connections stay intercepted but cannot connect while the local proxy restarts.")
+                    elif routing_mode == "full":
+                        log(str(len(active_apps)) + " launched app(s) remain open and may use the normal connection while WARP reconnects.")
                     else:
-                        log(str(len(active_apps)) + " launched app(s) were left running and may connect directly while the proxy reconnects.")
+                        log(str(len(active_apps)) + " launched app(s) were left running and may connect directly while the local proxy reconnects.")
             if proxy_was_running:
                 await stop_proxy(close_apps=False)
             if await check_warp(force=True):
@@ -1157,8 +1159,12 @@ def confirm_reconnect():
     if apps and restart_apps:
         messages.append(str(len(apps)) + " launched app(s) will be closed and restarted after reconnect.")
     elif apps:
-        messages.append(str(len(apps)) + (" Bridge-routed app(s) will remain open; their TCP connections stay intercepted but pause while the proxy is unavailable."
-                                          if routing_mode == "bridge" else " launched app(s) will remain open and may connect directly while the proxy is unavailable."))
+        if routing_mode == "bridge":
+            messages.append(str(len(apps)) + " Bridge-routed app(s) will remain open; their TCP connections stay intercepted but pause while the local proxy is unavailable.")
+        elif routing_mode == "full":
+            messages.append(str(len(apps)) + " launched app(s) will remain open and may use the normal connection while WARP reconnects.")
+        else:
+            messages.append(str(len(apps)) + " launched app(s) will remain open and may connect directly while the local proxy is unavailable.")
     return not messages or messagebox.askyesno("Reconnect WARP", "\n\n".join(messages) + "\n\nContinue?")
 
 def reconnect_toggle():

@@ -22,13 +22,14 @@ from tkinter import ttk, messagebox, filedialog
 import updates
 from banner import print_banner
 from config import DEFAULTS, load, resolve_config_path, save
-from launcher import launch
+from launcher import executable_name, launch
+from proxybridge import ProxyBridgeClient, ProxyBridgeError
 from connection_monitor import check_and_stop
 from ip_diagnostics import warp_adapter, fetch_ip, fetch_ip_via_proxy, ipv6_prefix, compare_addresses
 from proxy import LocalProxy
 from warp import Warp, describe_mode, mode_is_local_proxy, mode_routes_traffic
 
-APP_VERSION = "2.7.0"
+APP_VERSION = "2.8.0"
 
 #colours
 BG = "#101615"
@@ -176,6 +177,10 @@ launched = [] #processes started through the launcher
 launched_commands = {}
 close_launched_apps = True #session toggle in the menu
 reconnect_apps_mode = "follow" #follow, always or never
+routing_mode = config["routing_mode"]
+routing_mode_busy = False
+launched_executables = {}
+launched_modes = {}
 port_value = config["port"]
 proxy_only_previous_mode = None
 proxy_only_previous_upstream = None
@@ -362,6 +367,7 @@ def refresh_button():
 
 proxy = LocalProxy(check_warp, log, upstream=config["upstream_socks5"])
 configured_upstream = proxy.upstream #what to restore if the app did not make the switch
+bridge = ProxyBridgeClient(log)
 
 async def initialize():
     global cli_lock, operation_lock, ip_lock, status_probe_lock
@@ -381,9 +387,13 @@ async def initialize():
         log("SOCKS5 upstream enabled: socks5://" + proxy.upstream[0] + ":" + str(proxy.upstream[1]))
 
     await refresh_mode()
+    if routing_mode in ("proxy", "bridge") and warp_mode and mode_is_local_proxy(warp_mode):
+        proxy.upstream = ("127.0.0.1", config["warp_proxy_port"])
+        log("Routing mode " + routing_mode_label(routing_mode) + ": local proxy upstream set to WARP SOCKS5.")
 
     while True:
         await check_and_stop(lambda: check_warp(force=True), proxy, lambda: stop_proxy(automatic=True), log)
+        await cleanup_bridge_routes()
         events.put(("metrics", len(proxy.tasks)))
         await asyncio.sleep(config["poll_seconds"])
 
@@ -440,29 +450,36 @@ async def reconnect_action():
         suppress_ip_refresh = True
         events.put(("warp_busy", True))
         proxy_was_running = proxy.server is not None
-        proxy_was_port = proxy.server.sockets[0].getsockname()[1] if proxy_was_running else None
+        active_apps = alive_launched()
+        restore_local_proxy = proxy_was_running or (bool(active_apps) and routing_mode in ("proxy", "bridge"))
+        proxy_was_port = proxy.server.sockets[0].getsockname()[1] if proxy_was_running else port_value if restore_local_proxy else None
+        reconnect_apps = restore_local_proxy or routing_mode == "full"
         apps_to_restart = []
         try:
-            if proxy_was_running:
-                active_apps = alive_launched()
-                if should_restart_launched_apps(proxy_was_running):
+            if active_apps:
+                if should_restart_launched_apps(reconnect_apps):
                     for process in active_apps:
                         command = launched_commands.get(process)
                         if not command:
                             log("Could not relaunch process " + str(process.pid) + ": original command was not recorded.")
                             continue
-                        await asyncio.to_thread(kill_tree, process)
-                        try:
-                            await asyncio.to_thread(process.wait, 10)
-                        except subprocess.TimeoutExpired:
-                            log("Could not confirm process " + str(process.pid) + " exited; it will not be restarted.")
-                            continue
+                        if not await asyncio.to_thread(kill_tree, process):
+                            raise RuntimeError("Could not confirm process " + str(process.pid) + " exited; reconnect was aborted before disconnecting WARP.")
                         launched_commands.pop(process, None)
+                        launched_executables.pop(process, None)
+                        launched_modes.pop(process, None)
                         apps_to_restart.append(command)
+                    await cleanup_bridge_routes()
                     if apps_to_restart:
                         log("Closed " + str(len(apps_to_restart)) + " launched app(s) for restart after WARP reconnect.")
                 elif active_apps:
-                    log(str(len(active_apps)) + " launched app(s) were left running and may connect directly while the proxy reconnects.")
+                    if routing_mode == "bridge":
+                        log(str(len(active_apps)) + " Bridge-routed app(s) remain open; their TCP connections stay intercepted but cannot connect while the local proxy restarts.")
+                    elif routing_mode == "full":
+                        log(str(len(active_apps)) + " launched app(s) remain open and may use the normal connection while WARP reconnects.")
+                    else:
+                        log(str(len(active_apps)) + " launched app(s) were left running and may connect directly while the local proxy reconnects.")
+            if proxy_was_running:
                 await stop_proxy(close_apps=False)
             if await check_warp(force=True):
                 log("Reconnecting WARP to request a new egress IP.")
@@ -476,16 +493,14 @@ async def reconnect_action():
             log("WARP connect: " + result)
             if not await wait_for_status("connected", 60):
                 raise RuntimeError("WARP did not report connected within 60 seconds")
-            if proxy_was_running and proxy_was_port is not None:
+            if restore_local_proxy and proxy_was_port is not None:
                 await start_proxy(proxy_was_port)
                 if proxy.server is None:
                     raise RuntimeError("The local proxy did not restart")
+            if apps_to_restart:
                 for command in apps_to_restart:
                     try:
-                        process = launch(command, proxy_was_port)
-                        launched.append(process)
-                        launched_commands[process] = command
-                        log("Relaunched process " + str(process.pid) + " with proxy environment.")
+                        await launch_app(command)
                     except Exception as error:
                         log("Could not relaunch app: " + str(error))
             events.put(("toast", "Reconnected"))
@@ -500,7 +515,7 @@ async def reconnect_action():
     await refresh_ips()
 
 
-async def proxy_only_action():
+async def proxy_only_action(target_mode=None):
     # Switch between WARP's system-wide tunnel and Local proxy mode. In Local
     # proxy mode only traffic sent to this app's HTTP proxy reaches WARP.
     global proxy_only_previous_mode, proxy_only_previous_upstream, proxy_only_previous_upstream_known, suppress_ip_refresh
@@ -544,7 +559,7 @@ async def proxy_only_action():
                 proxy_only_previous_upstream_known = True
                 log("Local proxy upstream: socks5://127.0.0.1:" + str(config["warp_proxy_port"]))
             else:
-                target = proxy_only_previous_mode or "warp"
+                target = target_mode or proxy_only_previous_mode or "warp"
                 async with cli_lock:
                     result = await asyncio.to_thread(warp.set_mode, target)
                 log("WARP mode " + target + ": " + result)
@@ -623,70 +638,160 @@ def alive_launched():
     for process in launched:
         if process.poll() is not None:
             launched_commands.pop(process, None)
+            launched_executables.pop(process, None)
+            launched_modes.pop(process, None)
     launched[:] = [process for process in launched if process.poll() is None] #exited ones can't have their pid reused against us
     return list(launched)
 
+
+async def cleanup_bridge_routes():
+    active = {name.casefold() for process, name in launched_executables.items()
+              if process.poll() is None and launched_modes.get(process) == "bridge"}
+    for name in list(bridge.rules):
+        if name not in active:
+            try:
+                await asyncio.to_thread(bridge.remove_route, name)
+            except Exception as error:
+                log("Could not remove inactive ProxyBridge rule for " + name + ": " + str(error))
+    if not active and not bridge.rules and bridge.connected:
+        await asyncio.to_thread(bridge.close)
+
 def kill_tree(process):
+    if process.poll() is not None:
+        return True
     try:
         if os.name == "nt":
-            subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"], capture_output=True, timeout=10,
-                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            result = subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"], capture_output=True, timeout=10,
+                                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            if result.returncode and process.poll() is None:
+                log("taskkill could not close process " + str(process.pid) + ": " + result.stderr.decode(errors="replace").strip())
         else:
             process.kill()
+        try:
+            process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            log("Process " + str(process.pid) + " is still running after the close request.")
+            return False
+        return process.poll() is not None
     except Exception as error:
         log("Could not close process " + str(process.pid) + ": " + str(error))
+        return process.poll() is not None
 
-async def close_launched():
+async def close_launched(force=False):
     alive = alive_launched()
     if not alive:
         return
-    if not close_launched_apps:
-        log(str(len(alive)) + " launched app(s) are still running and may now connect directly.")
-        events.put(("toast", "Launched apps may now go direct"))
+    if not close_launched_apps and not force:
+        warning = ("ProxyBridge will keep intercepting matching TCP traffic, but connections will fail while the local proxy is stopped."
+                   if routing_mode == "bridge" else "Launched apps are still running and may now connect directly.")
+        log(str(len(alive)) + " launched app(s) were left running. " + warning)
+        events.put(("toast", "Launched apps remain open"))
         return
+    failed = []
     for process in alive:
-        await asyncio.to_thread(kill_tree, process)
+        if not await asyncio.to_thread(kill_tree, process):
+            failed.append(str(process.pid))
+            continue
         launched_commands.pop(process, None)
-    log("Closed " + str(len(alive)) + " launched app(s) so they cannot fall back to a direct connection.")
+        launched_executables.pop(process, None)
+        launched_modes.pop(process, None)
+    await cleanup_bridge_routes()
+    if failed:
+        log("Could not confirm termination of process(es): " + ", ".join(failed) + ". Their ProxyBridge rules were retained.")
+        events.put(("toast", "Some apps are still running; see diagnostics"))
+        raise RuntimeError("Could not terminate all launched applications")
+    log("Closed " + str(len(alive)) + " launched app(s).")
     events.put(("toast", "Closed " + str(len(alive)) + " launched app(s)"))
 
 async def stop_proxy(automatic=False, close_apps=True):
     was_running = proxy.server is not None
     await proxy.stop()
     events.put(("proxy", None))
-    if not was_running:
-        return
-    log("Proxy stopped")
+    if was_running:
+        log("Proxy stopped")
     if automatic:
         #A WARP status blip should not force-kill the user's apps. Warn instead;
         #manual stops and quitting still close them (after confirmation).
         if alive_launched():
-            log("WARP changed unexpectedly; launched apps were left running and may now connect directly.")
-            events.put(("toast", "WARP changed \u2022 launched apps may go direct"))
+            if routing_mode == "bridge":
+                log("WARP changed unexpectedly; ProxyBridge still intercepts selected TCP traffic, but the local proxy is unavailable.")
+                events.put(("toast", "WARP changed • Bridge connections paused"))
+            else:
+                log("WARP changed unexpectedly; launched apps were left running and may now connect directly.")
+                events.put(("toast", "WARP changed • launched apps may go direct"))
         return
     if close_apps:
-        await close_launched()
+        await close_launched(force=routing_mode == "bridge")
+
 
 
 async def launch_app(command):
-    if not proxy.server or not await check_warp(force=True):
-        log("Cannot launch: proxy is stopped or WARP is not connected.")
-        events.put(("toast", "Start the proxy first"))
+    if routing_mode_busy:
+        events.put(("toast", "Routing mode is changing"))
         return
-    if not proxy.server: #could have stopped while checking WARP
-        log("Cannot launch: proxy stopped during status check.")
+    if not await check_warp(force=True):
+        log("Cannot launch: WARP is not connected.")
+        events.put(("toast", "Connect WARP first"))
         return
-    port = proxy.server.sockets[0].getsockname()[1]
+    if routing_mode in ("proxy", "bridge"):
+        if not proxy.server or not (warp_mode and mode_is_local_proxy(warp_mode)):
+            log("Cannot launch: Proxy or ProxyBridge mode needs WARP Local proxy mode and the EWP local proxy running.")
+            events.put(("toast", "Start the local proxy in WARP Proxy mode"))
+            return
+        port = proxy.server.sockets[0].getsockname()[1]
+    else:
+        if not warp_mode or mode_routes_traffic(warp_mode) is not True:
+            log("Cannot launch: Full WARP mode needs a WARP tunnel mode.")
+            events.put(("toast", "Switch WARP to full-tunnel mode"))
+            return
+        port = None
+    if routing_mode == "bridge":
+        try:
+            executable = executable_name(command)
+            if not executable.casefold().endswith(".exe"):
+                raise ProxyBridgeError("ProxyBridge mode needs a direct .exe command. Browse to the executable instead of using a shell script.")
+            await asyncio.to_thread(bridge.ensure_route, executable, port)
+        except Exception as error:
+            log("ProxyBridge launch preparation failed: " + str(error))
+            try:
+                await asyncio.to_thread(bridge.close)
+            except Exception as cleanup_error:
+                log("Could not clean up ProxyBridge after launch preparation failed: " + str(cleanup_error))
+            events.put(("toast", "ProxyBridge unavailable - see diagnostics"))
+            return
+    else:
+        try:
+            executable = executable_name(command)
+        except Exception as error:
+            log("Could not resolve launch executable: " + str(error))
+            events.put(("toast", "Invalid launch command"))
+            return
     try:
-        process = launch(command, port)
+        process = launch(command, port, use_proxy_env=(routing_mode == "proxy"),
+                         clear_proxy_env=(routing_mode == "bridge"))
         launched.append(process)
         launched_commands[process] = command.strip()
-        log("Launched process " + str(process.pid) + " with proxy environment. Apps can ignore it.")
+        launched_executables[process] = executable
+        launched_modes[process] = routing_mode
+        if routing_mode == "proxy":
+            log("Launched child process " + str(process.pid) + " with EWP proxy environment.")
+        elif routing_mode == "bridge":
+            log("Launched child process " + str(process.pid) + "; ProxyBridge routes " + executable + " TCP traffic through EWP.")
+        else:
+            log("Launched child process " + str(process.pid) + " through the full WARP tunnel.")
         events.put(("history", command.strip()))
         config["command"] = command.strip()
         save_settings()
         events.put(("toast", "Launched"))
     except Exception as error:
+        if routing_mode == "bridge":
+            try:
+                if not any(name.casefold() == executable.casefold() and proc.poll() is None
+                           for proc, name in launched_executables.items()):
+                    await asyncio.to_thread(bridge.remove_route, executable)
+                    await cleanup_bridge_routes()
+            except Exception as cleanup_error:
+                log("Could not remove unused ProxyBridge rule: " + str(cleanup_error))
         log("Launch failed: " + str(error))
         events.put(("toast", "Launch failed - see diagnostics"))
 
@@ -898,11 +1003,15 @@ def set_ip_busy(busy):
 def confirm_close_connections(title):
     parts = []
     if active_connections:
-        parts.append("active proxy connections")
-    apps = len(alive_launched()) if close_launched_apps else 0
+        parts.append("active proxy connections will be closed")
+    apps = len(alive_launched())
     if apps:
-        parts.append(str(apps) + " launched app(s)")
-    return not parts or messagebox.askyesno(title, " and ".join(parts).capitalize() + " will be closed. Continue?")
+        if close_launched_apps or routing_mode == "bridge":
+            parts.append(str(apps) + (" Bridge-routed app(s) will be closed" if routing_mode == "bridge"
+                                      else " launched app(s) will be closed"))
+        else:
+            parts.append(str(apps) + " launched app(s) will remain open and may connect directly")
+    return not parts or messagebox.askyesno(title, ". ".join(parts).capitalize() + ". Continue?")
 
 def toggle_close_launched():
     global close_launched_apps
@@ -918,8 +1027,126 @@ def toggle_reconnect_apps():
     reconnect_apps_mode = modes[(modes.index(reconnect_apps_mode) + 1) % len(modes)]
     toast("Reconnect apps: " + reconnect_apps_label())
 
+def routing_mode_label(mode):
+    return {"proxy": "Proxy", "full": "Full WARP", "bridge": "ProxyBridge"}[mode]
+
+
+def routing_mode_ready(mode):
+    if mode == "full":
+        return current_status == "connected" and warp_mode and mode_routes_traffic(warp_mode) is True
+    return current_status == "connected" and warp_mode and mode_is_local_proxy(warp_mode) and proxy.server is not None
+
+
+def open_routing_mode():
+    if routing_mode_busy or warp_command_busy or current_status in ("connecting", "disconnecting"):
+        toast("WARP is busy")
+        return
+    win = dark_window("Routing mode", "500x330")
+    win.resizable(False, False)
+    tk.Label(win, text="Choose how EWP-launched apps are routed", bg=BG, fg=TEXT,
+             font=("Segoe UI", 11, "bold")).pack(anchor="w", padx=20, pady=(18, 8))
+    choice = tk.StringVar(value=routing_mode)
+    options = [
+        ("proxy", "Proxy", "Uses EWP's local HTTP proxy through proxy environment variables. Apps can ignore them."),
+        ("full", "Full WARP", "Uses the Cloudflare WARP tunnel for all device traffic, not only EWP-launched apps."),
+        ("bridge", "ProxyBridge", "Intercepts TCP connections by executable name, even when the app ignores proxy settings. UDP and DNS may go direct."),
+    ]
+    for value, label, description in options:
+        row = tk.Frame(win, bg=BG)
+        row.pack(fill="x", padx=20, pady=5)
+        ttk.Radiobutton(row, text=label, value=value, variable=choice).pack(anchor="w")
+        tk.Label(row, text=description, bg=BG, fg=MUTED, font=("Segoe UI", 9),
+                 justify="left", wraplength=440).pack(anchor="w", padx=(24, 0), pady=(2, 0))
+
+    def apply():
+        target = choice.get()
+        if target == routing_mode and routing_mode_ready(target):
+            win.destroy()
+            return
+        apps = len(alive_launched())
+        messages = []
+        if apps:
+            messages.append(str(apps) + " EWP-launched app(s) will be closed before switching.")
+        if active_connections:
+            messages.append(str(active_connections) + " active proxy connection(s) will be closed.")
+        messages.append("WARP mode and the local proxy will be adjusted to match the selected routing mode.")
+        if not messagebox.askyesno("Change routing mode", "\n\n".join(messages) + "\n\nContinue?"):
+            return
+        submit(change_routing_mode(target))
+        win.destroy()
+
+    ttk.Button(win, text="Apply", style="Accent.TButton", command=apply).pack(anchor="e", padx=20, pady=(12, 16))
+    win.bind("<Escape>", lambda e: win.destroy())
+
+
+async def change_routing_mode(target):
+    global routing_mode, routing_mode_busy
+    if target not in ("proxy", "full", "bridge") or (target == routing_mode and routing_mode_ready(target)):
+        return
+    if routing_mode_busy or warp_command_busy or operation_lock is None or operation_lock.locked():
+        events.put(("toast", "WARP is busy"))
+        return
+    routing_mode_busy = True
+    previous = routing_mode
+    try:
+        await close_launched(force=True)
+        await cleanup_bridge_routes()
+        if target == "bridge":
+            await asyncio.to_thread(bridge.connect)
+            await asyncio.to_thread(bridge.close)
+            log("ProxyBridge service preflight passed. WinDivert is checked when the first app is launched.")
+        if proxy.server is not None:
+            await stop_proxy(close_apps=False)
+        await refresh_mode()
+        if target in ("proxy", "bridge"):
+            if not (warp_mode and mode_is_local_proxy(warp_mode)):
+                await proxy_only_action()
+                await refresh_mode()
+            if not await check_warp(force=True):
+                async with cli_lock:
+                    result = await asyncio.to_thread(warp.invoke, "connect")
+                log("WARP connect: " + result)
+                if not await wait_for_status("connected", 60):
+                    raise RuntimeError("WARP did not report connected within 60 seconds")
+                await refresh_mode()
+            if not (warp_mode and mode_is_local_proxy(warp_mode)):
+                raise RuntimeError("WARP did not enter Local proxy mode")
+            proxy.upstream = ("127.0.0.1", config["warp_proxy_port"])
+            if proxy.server is None:
+                await start_proxy(port_value)
+            if proxy.server is None:
+                raise RuntimeError("The EWP local proxy did not start")
+        else:
+            if warp_mode and mode_is_local_proxy(warp_mode):
+                await proxy_only_action()
+                await refresh_mode()
+            if not warp_mode or mode_routes_traffic(warp_mode) is not True:
+                raise RuntimeError("WARP is not in a full-tunnel mode. Select Traffic and DNS or Traffic only in WARP settings.")
+            if not await check_warp(force=True):
+                async with cli_lock:
+                    result = await asyncio.to_thread(warp.invoke, "connect")
+                log("WARP connect: " + result)
+                if not await wait_for_status("connected", 60):
+                    raise RuntimeError("WARP did not report connected within 60 seconds")
+            if proxy.server is not None:
+                await stop_proxy(close_apps=False)
+        if previous == "bridge" and target != "bridge" and bridge.connected:
+            await asyncio.to_thread(bridge.close)
+        routing_mode = target
+        config["routing_mode"] = target
+        save_settings()
+        events.put(("routing_mode", target))
+        events.put(("toast", "Routing mode: " + routing_mode_label(target)))
+        log("Routing mode changed from " + routing_mode_label(previous) + " to " + routing_mode_label(target) + ".")
+    except Exception as error:
+        log("Routing mode change failed: " + str(error))
+        events.put(("toast", "Routing mode change failed - see diagnostics"))
+    finally:
+        routing_mode_busy = False
+
+
 def warp_toggle():
-    if warp_command_busy or current_status in ("connecting", "disconnecting"):
+    if routing_mode_busy or warp_command_busy or current_status in ("connecting", "disconnecting"):
         toast("WARP is busy")
         return
     if current_status == "connected":
@@ -930,24 +1157,36 @@ def warp_toggle():
 
 def confirm_reconnect():
     apps = alive_launched()
-    restart_apps = should_restart_launched_apps(proxy_port is not None)
+    restore_local_proxy = proxy_port is not None or (bool(apps) and routing_mode in ("proxy", "bridge"))
+    restart_apps = should_restart_launched_apps(restore_local_proxy or routing_mode == "full")
     messages = []
     if active_connections:
         messages.append(str(active_connections) + " active proxy connection(s) will be closed.")
     if apps and restart_apps:
         messages.append(str(len(apps)) + " launched app(s) will be closed and restarted after reconnect.")
     elif apps:
-        messages.append(str(len(apps)) + " launched app(s) will remain open and may connect directly while the proxy is unavailable.")
+        if routing_mode == "bridge":
+            messages.append(str(len(apps)) + " Bridge-routed app(s) will remain open; their TCP connections stay intercepted but pause while the local proxy is unavailable.")
+        elif routing_mode == "full":
+            messages.append(str(len(apps)) + " launched app(s) will remain open and may use the normal connection while WARP reconnects.")
+        else:
+            messages.append(str(len(apps)) + " launched app(s) will remain open and may connect directly while the local proxy is unavailable.")
     return not messages or messagebox.askyesno("Reconnect WARP", "\n\n".join(messages) + "\n\nContinue?")
 
 def reconnect_toggle():
-    if warp_command_busy or current_status in ("connecting", "disconnecting"):
+    if routing_mode_busy or warp_command_busy or current_status in ("connecting", "disconnecting"):
         toast("WARP is busy")
         return
     if confirm_reconnect():
         submit(reconnect_action())
 
 def proxy_toggle():
+    if routing_mode == "full":
+        toast("The local proxy is not used in Full WARP mode")
+        return
+    if routing_mode_busy or warp_command_busy:
+        toast("WARP is busy")
+        return
     if proxy_port is not None:
         if confirm_close_connections("Stop proxy"):
             submit(stop_proxy())
@@ -957,7 +1196,7 @@ def proxy_toggle():
         toast("Connect WARP first")
 
 def proxy_only_toggle():
-    if warp_command_busy or current_status in ("connecting", "disconnecting"):
+    if routing_mode_busy or warp_command_busy or current_status in ("connecting", "disconnecting"):
         toast("WARP is busy")
         return
     if not warp_mode:
@@ -1050,10 +1289,19 @@ def open_port_dialog():
     win.grab_set()
 
 def open_launcher():
-    win = dark_window("Launch app", "560x190")
+    descriptions = {
+        "proxy": "Sets HTTP_PROXY and HTTPS_PROXY for the launched child process. Apps can ignore these settings.",
+        "full": "Launches the app normally. The full WARP tunnel routes all device traffic, not only this app.",
+        "bridge": "ProxyBridge transparently routes this executable's TCP traffic. UDP/DNS may go direct, and other instances with the same executable name also match. Select a direct .exe, not a .cmd or shell command.",
+    }
+    if routing_mode_busy:
+        toast("Routing mode is changing")
+        return
+    win = dark_window("Launch app", "560x220" if routing_mode == "bridge" else "560x190")
     win.resizable(True, False)
-    tk.Label(win, text="Launch an app through the proxy", bg=BG, fg=TEXT, font=("Segoe UI", 11, "bold")).pack(anchor="w", padx=20, pady=(18, 2))
-    tk.Label(win, text="Sets proxy environment variables for that process only. Apps may ignore them.", bg=BG, fg=MUTED, font=("Segoe UI", 9)).pack(anchor="w", padx=20)
+    tk.Label(win, text="Launch an app - " + routing_mode_label(routing_mode), bg=BG, fg=TEXT, font=("Segoe UI", 11, "bold")).pack(anchor="w", padx=20, pady=(18, 2))
+    tk.Label(win, text=descriptions[routing_mode], bg=BG, fg=MUTED, font=("Segoe UI", 9),
+             wraplength=520, justify="left").pack(anchor="w", padx=20)
     row = tk.Frame(win, bg=BG)
     row.pack(fill="x", padx=20, pady=14)
     box = ttk.Combobox(row, font=("Consolas", 10), values=command_history)
@@ -1062,8 +1310,8 @@ def open_launcher():
     box.focus_set()
 
     def browse():
-        path = filedialog.askopenfilename(parent=win, title="Choose an application",
-                                          filetypes=[("Programs", "*.exe *.bat *.cmd"), ("All files", "*.*")])
+        filters = [("Windows executable", "*.exe")] if routing_mode == "bridge" else [("Programs", "*.exe *.bat *.cmd"), ("All files", "*.*")]
+        path = filedialog.askopenfilename(parent=win, title="Choose an application", filetypes=filters)
         if path:
             box.set('"' + path + '"' if " " in path else path)
 
@@ -1081,14 +1329,15 @@ def open_launcher():
 def open_about():
     messagebox.showinfo("About & limits", (
         f"Espress0's WARP Proxy  v{APP_VERSION}\n\n"
-        "WARP in Traffic and DNS or Traffic only mode tunnels every app, including Firefox, "
-        "even when that app has no proxy settings. Use the proxy-only WARP menu action to switch "
-        "WARP to Local proxy mode; then only apps pointed at this local proxy use WARP.\n\n"
-        "Not a kill switch: WARP can drop between status checks and traffic can leak.\n\n"
+        "Proxy mode sets proxy environment variables for apps launched by EWP. Apps can ignore them.\n\n"
+        "Full WARP mode tunnels device traffic when WARP is in a full-tunnel mode.\n\n"
+        "ProxyBridge mode uses the installed ProxyBridge service to intercept TCP connections by executable name. "
+        "Rules are not PID-specific, so other processes with the same executable name also match. UDP may go direct "
+        "when the upstream is HTTP.\n\n"
+        "Not a kill switch: WARP or the local proxy can fail between status checks.\n\n"
         "'Connected' or an IP check does not prove a destination or DNS lookup uses WARP.\n\n"
         "Reconnecting does not guarantee a different egress IP.\n\n"
-        "The proxy is unauthenticated on localhost; other local programs can use it.\n\n"
-        "Apps can ignore proxy settings and connect directly."))
+        "The local proxy is unauthenticated on localhost; other local programs can use it."))
 
 #diagnostics window + log rendering
 def classify(message):
@@ -1204,7 +1453,7 @@ def fmt_uptime(seconds):
 def apply_state():
     running = proxy_port is not None
     connected = current_status == "connected"
-    busy = warp_command_busy or current_status in ("connecting", "disconnecting")
+    busy = routing_mode_busy or warp_command_busy or current_status in ("connecting", "disconnecting")
     main_switch.set("busy" if busy else "on" if connected else "off")
     text, color = {
         "connected": ("Connected", TEXT), "connecting": ("Connecting\u2026", AMBER),
@@ -1221,13 +1470,26 @@ def apply_state():
         info1.pack_forget()
     if not running:
         info2.config(text="")
-    if warp_mode and connected and mode_is_local_proxy(warp_mode):
+    if routing_mode == "bridge":
+        if warp_mode and connected and mode_is_local_proxy(warp_mode) and running:
+            if bridge.connected:
+                text, color = ("ProxyBridge \u2022 executable TCP is intercepted; UDP/DNS may go direct", GREEN)
+            else:
+                text, color = ("ProxyBridge \u2022 local proxy ready; service connects when an app launches", MUTED)
+        else:
+            text, color = ("ProxyBridge \u2022 requires WARP Local proxy and EWP proxy", AMBER)
+    elif routing_mode == "full":
+        if warp_mode and connected and mode_routes_traffic(warp_mode) is True:
+            text, color = ("Full WARP \u2022 all device traffic uses WARP", GREEN)
+        else:
+            text, color = ("Full WARP \u2022 full-tunnel mode required", AMBER)
+    elif warp_mode and connected and mode_is_local_proxy(warp_mode):
         if not proxy.upstream:
             text, color = ("Local proxy mode \u2022 no SOCKS5 upstream", AMBER)
         elif running:
-            text, color = ("Proxy-only \u2022 selected apps use WARP", GREEN)
+            text, color = ("Proxy \u2022 selected apps use WARP", GREEN)
         else:
-            text, color = ("Proxy-only \u2022 local proxy off", MUTED)
+            text, color = ("Proxy \u2022 local proxy off", MUTED)
     elif warp_mode and connected and mode_routes_traffic(warp_mode) is True:
         text, color = (("All apps use WARP \u2022 SOCKS5 may fail", AMBER) if proxy.upstream
                        else ("All apps use WARP (Firefox too)", AMBER))
@@ -1236,13 +1498,14 @@ def apply_state():
     else:
         text, color = ("", AMBER)
     info3.config(text=text, fg=color)
-    proxy_switch.set("on" if running else "off", dim=not connected and not running)
-    card.itemconfig(card_sub, text=("Listening on 127.0.0.1:" + str(proxy_port)) if running
+    proxy_switch.set("on" if running else "off", dim=routing_mode == "full" or (not connected and not running))
+    card.itemconfig(card_sub, text="Not used in Full WARP mode" if routing_mode == "full"
+                    else ("Listening on 127.0.0.1:" + str(proxy_port)) if running
                     else "Off" if connected else "Needs WARP connected",
                     fill=GREEN if running else MUTED)
 
 def update_ui():
-    global current_status, proxy_port, proxy_since, active_connections, warp_command_busy, warp_mode, tick
+    global current_status, proxy_port, proxy_since, active_connections, warp_command_busy, warp_mode, routing_mode, tick
     changed = False
     try:
         while True:
@@ -1298,6 +1561,9 @@ def update_ui():
                 if messagebox.askyesno("Update available",
                                        f"Espress0's WARP Proxy {tag} is available (you have v{APP_VERSION}).\n\nOpen the release page?"):
                     webbrowser.open(url)
+            elif kind == "routing_mode":
+                routing_mode = value
+                changed = True
             elif kind == "toast":
                 toast(value)
             elif kind == "log":
@@ -1316,20 +1582,34 @@ def close_app():
         return
 
     async def cleanup():
+        try:
+            await close_launched(force=routing_mode == "bridge")
+        except Exception as error:
+            log("EWP will remain open because a launched process could not be closed: " + str(error))
+            events.put(("toast", "Could not close all launched apps; EWP remains active"))
+            return False
+        await asyncio.to_thread(bridge.close)
         await proxy.stop()
-        await close_launched()
         current = asyncio.current_task()
         tasks = [task for task in asyncio.all_tasks() if task != current]
         for task in tasks:
             task.cancel()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
+        return True
 
     future = submit(cleanup())
 
     def finish():
         if not future.done():
             root.after(100, finish)
+            return
+        try:
+            if future.result() is False:
+                return
+        except Exception as error:
+            log("EWP could not finish cleanup and will remain open: " + str(error))
+            toast("Cleanup failed - see diagnostics")
             return
         loop.call_soon_threadsafe(loop.stop)
         root.destroy()
@@ -1416,14 +1696,14 @@ def show_menu(_event=None):
         close_menu()
         return
     running = proxy_port is not None
-    warp_ready = warp.path is not None and not warp_command_busy and current_status not in ("connecting", "disconnecting")
-    items = [("Launch app\u2026", open_launcher, running), ("Copy proxy URL", copy_url, running),
+    warp_ready = warp.path is not None and not routing_mode_busy and not warp_command_busy and current_status not in ("connecting", "disconnecting")
+    items = [("Launch app\u2026", open_launcher, running or (routing_mode == "full" and current_status == "connected")),
+             ("Routing mode: " + routing_mode_label(routing_mode), open_routing_mode, warp_ready),
+             ("Copy proxy URL", copy_url, running),
              ("Port: " + str(port_value) + "\u2026", open_port_dialog, True),
              ("Copy PowerShell env", copy_env, running),
              ("Close apps with proxy: " + ("On" if close_launched_apps else "Off"), toggle_close_launched, True),
-              ("Reconnect apps: " + reconnect_apps_label(), toggle_reconnect_apps, True), None,
-             ("Restore full-tunnel WARP" if warp_mode and mode_is_local_proxy(warp_mode) else "Use proxy-only WARP",
-              proxy_only_toggle, warp_ready),
+             ("Reconnect apps: " + reconnect_apps_label(), toggle_reconnect_apps, True), None,
              ("WARP IP details", lambda: open_window(ip_win), True), ("Reconnect & check IP", reconnect_toggle, warp_ready),
              ("Diagnostics", open_diagnostics, True), ("Check for updates", lambda: submit(update_check()), True),
              ("About & limits", open_about, True), None, ("Quit", close_app, True)]

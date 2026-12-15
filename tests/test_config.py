@@ -40,6 +40,17 @@ class ConfigTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     load(path)
 
+    def test_routing_mode(self):
+        for mode in ("proxy", "full", "bridge"):
+            with self.subTest(mode=mode):
+                path = self.write(json.dumps({"routing_mode": mode}))
+                self.assertEqual(load(path)["routing_mode"], mode)
+        for mode in ("", "unknown", None, 1):
+            with self.subTest(mode=mode):
+                path = self.write(json.dumps({"routing_mode": mode}))
+                with self.assertRaises(ValueError):
+                    load(path)
+
     def test_top_level_must_be_object(self):
         for value in ("null", "42", '"text"', "[]", '[["port", 9090]]', "true"):
             with self.subTest(value=value):
@@ -64,7 +75,7 @@ class ConfigSaveTests(unittest.TestCase):
     def test_save_round_trip(self):
         path = self.temp_path()
         config = load(path)
-        config.update(port=9090, command="example.exe", upstream_socks5="socks5h://127.0.0.1:40000")
+        config.update(port=9090, command="example.exe", upstream_socks5="socks5h://127.0.0.1:40000", routing_mode="bridge")
         saved = save(config, path)
         self.assertEqual(saved, path)
         self.assertTrue(path.is_file())

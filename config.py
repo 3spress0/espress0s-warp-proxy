@@ -5,7 +5,7 @@ from pathlib import Path
 
 from socks5 import parse_url
 
-DEFAULTS = {"port": 8080, "poll_seconds": 2, "command": "", "upstream_socks5": "", "warp_proxy_port": 40000}
+DEFAULTS = {"port": 8080, "poll_seconds": 2, "command": "", "upstream_socks5": "", "warp_proxy_port": 40000, "routing_mode": "proxy"}
 APP_DIR = "Espress0-WARP-Proxy"
 
 
@@ -45,6 +45,7 @@ def load(path=None):
     if not isinstance(result["command"], str): raise ValueError("command must be a string")
     if not isinstance(result["upstream_socks5"], str): raise ValueError("upstream_socks5 must be a string")
     if type(result["warp_proxy_port"]) is not int or not 1 <= result["warp_proxy_port"] <= 65535: raise ValueError("warp_proxy_port must be 1\u201365535")
+    if result["routing_mode"] not in ("proxy", "full", "bridge"): raise ValueError("routing_mode must be proxy, full or bridge")
     result["upstream_socks5"] = result["upstream_socks5"].strip()
     parse_url(result["upstream_socks5"])  # raises ValueError for invalid upstream settings
     return result

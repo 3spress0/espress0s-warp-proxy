@@ -1091,6 +1091,8 @@ async def change_routing_mode(target):
     try:
         await close_launched(force=True)
         await cleanup_bridge_routes()
+        if proxy.server is not None:
+            await stop_proxy(close_apps=False)
         await refresh_mode()
         if target in ("proxy", "bridge"):
             if not (warp_mode and mode_is_local_proxy(warp_mode)):

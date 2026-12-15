@@ -29,7 +29,7 @@ A `Connected` WARP status does **not** prove any given destination, DNS lookup, 
 
 * Windows 10/11 x64; Python 3.12+ with Tkinter (included in the standard Windows Python installer).
 * An installed, registered and working Cloudflare WARP client and service. Complete any enrollment, terms acceptance or sign-in using the official client. This tool does not handle credentials.
-* ProxyBridge mode additionally requires the official ProxyBridge Windows release with its Windows service and WinDivert driver installed. Installation requires administrator approval once. EWP itself does not need to run elevated. Close the ProxyBridge GUI before using Bridge mode because the ProxyBridge service accepts one controlling client at a time.
+* ProxyBridge mode requires the official ProxyBridge Windows service and WinDivert driver. If they are missing, EWP offers to download and install the official ProxyBridge 4.4.0 Windows release. EWP verifies the installer SHA-256 before launching it with a Windows administrator approval (UAC) prompt. EWP itself does not run elevated. Close the ProxyBridge GUI before using Bridge mode because the service accepts one controlling client at a time.
 * Standard library only: no third-party Python packages, no C++ compiler or Visual Studio required. Tkinter ships with the standard Windows Python installer.
 
 Unzip the project. From PowerShell in the project directory:
@@ -72,8 +72,8 @@ The **Routing mode** selector switches between Proxy, Full WARP and ProxyBridge.
 
 ProxyBridge mode works as follows:
 
-1. Install the official ProxyBridge Windows release and its service/driver using its installer. This one-time installation requires administrator approval. EWP itself does not need to run elevated.
-2. Close the ProxyBridge GUI before using EWP Bridge mode. ProxyBridge's service permits one control client at a time.
+1. If ProxyBridge is missing, EWP asks whether to download and install the official ProxyBridge 4.4.0 Windows release. Accepting downloads the installer from GitHub, verifies its SHA-256 digest, and opens it with a Windows administrator approval (UAC) prompt. EWP itself stays unelevated.
+2. When installation finishes, exit ProxyBridge completely, including from the system tray, before continuing. Its service permits one control client at a time.
 3. Select **ProxyBridge** in EWP's **Routing mode** menu. When you launch an executable, EWP connects to ProxyBridgeSvc, configures an HTTP proxy pointing to EWP's local listener, adds a TCP rule for that executable name, starts the ProxyBridge engine, and then starts the executable as a child process.
 4. When the launched process exits, EWP removes its routing rule. Stopping the local proxy, changing modes, or quitting EWP closes Bridge-routed child processes before removing rules.
 

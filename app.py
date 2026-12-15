@@ -1091,6 +1091,10 @@ async def change_routing_mode(target):
     try:
         await close_launched(force=True)
         await cleanup_bridge_routes()
+        if target == "bridge":
+            await asyncio.to_thread(bridge.connect)
+            await asyncio.to_thread(bridge.close)
+            log("ProxyBridge service preflight passed. WinDivert is checked when the first app is launched.")
         if proxy.server is not None:
             await stop_proxy(close_apps=False)
         await refresh_mode()

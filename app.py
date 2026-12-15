@@ -1006,7 +1006,7 @@ def confirm_close_connections(title):
     parts = []
     if active_connections:
         parts.append("active proxy connections will be closed")
-    apps = len(alive_launched()) if close_launched_apps or routing_mode in ("bridge", "full") else 0
+    apps = len(alive_launched())
     if apps:
         if close_launched_apps or routing_mode == "bridge":
             parts.append(str(apps) + (" Bridge-routed app(s) will be closed" if routing_mode == "bridge"

@@ -709,9 +709,8 @@ async def stop_proxy(automatic=False, close_apps=True):
     was_running = proxy.server is not None
     await proxy.stop()
     events.put(("proxy", None))
-    if not was_running:
-        return
-    log("Proxy stopped")
+    if was_running:
+        log("Proxy stopped")
     if automatic:
         #A WARP status blip should not force-kill the user's apps. Warn instead;
         #manual stops and quitting still close them (after confirmation).
@@ -1006,11 +1005,15 @@ def set_ip_busy(busy):
 def confirm_close_connections(title):
     parts = []
     if active_connections:
-        parts.append("active proxy connections")
-    apps = len(alive_launched()) if close_launched_apps or routing_mode == "bridge" else 0
+        parts.append("active proxy connections will be closed")
+    apps = len(alive_launched()) if close_launched_apps or routing_mode in ("bridge", "full") else 0
     if apps:
-        parts.append(str(apps) + (" Bridge-routed app(s)" if routing_mode == "bridge" else " launched app(s)"))
-    return not parts or messagebox.askyesno(title, " and ".join(parts).capitalize() + " will be closed. Continue?")
+        if close_launched_apps or routing_mode == "bridge":
+            parts.append(str(apps) + (" Bridge-routed app(s) will be closed" if routing_mode == "bridge"
+                                      else " launched app(s) will be closed"))
+        else:
+            parts.append(str(apps) + " launched app(s) will remain open and may connect directly")
+    return not parts or messagebox.askyesno(title, ". ".join(parts).capitalize() + ". Continue?")
 
 def toggle_close_launched():
     global close_launched_apps
@@ -1111,7 +1114,7 @@ async def change_routing_mode(target):
                 raise RuntimeError("The EWP local proxy did not start")
         else:
             if warp_mode and mode_is_local_proxy(warp_mode):
-                await proxy_only_action(target_mode="warp")
+                await proxy_only_action()
                 await refresh_mode()
             if not warp_mode or mode_routes_traffic(warp_mode) is not True:
                 raise RuntimeError("WARP is not in a full-tunnel mode. Select Traffic and DNS or Traffic only in WARP settings.")

@@ -1051,7 +1051,7 @@ def open_routing_mode():
     options = [
         ("proxy", "Proxy", "Uses EWP's local HTTP proxy through proxy environment variables. Apps can ignore them."),
         ("full", "Full WARP", "Uses the Cloudflare WARP tunnel for all device traffic, not only EWP-launched apps."),
-        ("bridge", "ProxyBridge", "Intercepts TCP connections by executable name, even when the app ignores proxy settings. UDP can go direct."),
+        ("bridge", "ProxyBridge", "Intercepts TCP connections by executable name, even when the app ignores proxy settings. UDP and DNS may go direct."),
     ]
     for value, label, description in options:
         row = tk.Frame(win, bg=BG)
@@ -1284,7 +1284,7 @@ def open_launcher():
     descriptions = {
         "proxy": "Sets HTTP_PROXY and HTTPS_PROXY for the launched child process. Apps can ignore these settings.",
         "full": "Launches the app normally. The full WARP tunnel routes all device traffic, not only this app.",
-        "bridge": "ProxyBridge transparently routes this executable's TCP traffic. UDP can go direct, and other instances with the same executable name also match. Select a direct .exe, not a .cmd or shell command.",
+        "bridge": "ProxyBridge transparently routes this executable's TCP traffic. UDP/DNS may go direct, and other instances with the same executable name also match. Select a direct .exe, not a .cmd or shell command.",
     }
     if routing_mode_busy:
         toast("Routing mode is changing")
@@ -1465,7 +1465,7 @@ def apply_state():
     if routing_mode == "bridge":
         if warp_mode and connected and mode_is_local_proxy(warp_mode) and running:
             if bridge.connected:
-                text, color = ("ProxyBridge \u2022 executable TCP is intercepted; UDP may go direct", GREEN)
+                text, color = ("ProxyBridge \u2022 executable TCP is intercepted; UDP/DNS may go direct", GREEN)
             else:
                 text, color = ("ProxyBridge \u2022 local proxy ready; service connects when an app launches", MUTED)
         else:

@@ -23,13 +23,14 @@ import updates
 from banner import print_banner
 from config import DEFAULTS, load, resolve_config_path, save
 from launcher import executable_name, launch
-from proxybridge import ProxyBridgeClient, ProxyBridgeError
+from proxybridge import ProxyBridgeClient, ProxyBridgeError, ProxyBridgeNotInstalled
+from proxybridge_installer import install_proxybridge
 from connection_monitor import check_and_stop
 from ip_diagnostics import warp_adapter, fetch_ip, fetch_ip_via_proxy, ipv6_prefix, compare_addresses
 from proxy import LocalProxy
 from warp import Warp, describe_mode, mode_is_local_proxy, mode_routes_traffic
 
-APP_VERSION = "2.8.0"
+APP_VERSION = "2.8.1"
 
 #colours
 BG = "#101615"
@@ -1089,12 +1090,25 @@ async def change_routing_mode(target):
     routing_mode_busy = True
     previous = routing_mode
     try:
+        if target == "bridge":
+            try:
+                await asyncio.to_thread(bridge.connect)
+                await asyncio.to_thread(bridge.close)
+            except ProxyBridgeNotInstalled:
+                approval = concurrent.futures.Future()
+                events.put(("bridge_install_prompt", approval))
+                if not await asyncio.wrap_future(approval):
+                    raise RuntimeError("ProxyBridge installation was declined")
+                log("Downloading and verifying the official ProxyBridge installer...")
+                await asyncio.to_thread(install_proxybridge)
+                completed = concurrent.futures.Future()
+                events.put(("bridge_install_complete", completed))
+                await asyncio.wrap_future(completed)
+                await asyncio.to_thread(bridge.connect)
+                await asyncio.to_thread(bridge.close)
+            log("ProxyBridge service preflight passed. WinDivert is checked when the first app is launched.")
         await close_launched(force=True)
         await cleanup_bridge_routes()
-        if target == "bridge":
-            await asyncio.to_thread(bridge.connect)
-            await asyncio.to_thread(bridge.close)
-            log("ProxyBridge service preflight passed. WinDivert is checked when the first app is launched.")
         if proxy.server is not None:
             await stop_proxy(close_apps=False)
         await refresh_mode()
@@ -1564,6 +1578,24 @@ def update_ui():
             elif kind == "routing_mode":
                 routing_mode = value
                 changed = True
+            elif kind == "bridge_install_prompt":
+                approved = messagebox.askyesno(
+                    "Install ProxyBridge",
+                    "ProxyBridge is not installed.\n\n"
+                    "Download and install the official ProxyBridge 4.4.0 Windows release?\n\n"
+                    "The installer will be downloaded from the official GitHub release and SHA-256 verified. "
+                    "Windows will request administrator approval (UAC). EWP itself will not run as administrator."
+                )
+                if not value.done():
+                    value.set_result(approved)
+            elif kind == "bridge_install_complete":
+                messagebox.showinfo(
+                    "ProxyBridge installed",
+                    "Installation finished. If ProxyBridge opened, exit it completely, including from the system tray. "
+                    "Click OK when it is closed so EWP can connect to its service."
+                )
+                if not value.done():
+                    value.set_result(True)
             elif kind == "toast":
                 toast(value)
             elif kind == "log":

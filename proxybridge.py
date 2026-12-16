@@ -51,6 +51,10 @@ class ProxyBridgeError(RuntimeError):
     pass
 
 
+class ProxyBridgeNotInstalled(ProxyBridgeError):
+    pass
+
+
 def _pack_string(value):
     if value is None:
         return struct.pack("<I", 0xFFFFFFFF)
@@ -183,7 +187,7 @@ class ProxyBridgeClient:
             if not service:
                 code = ctypes.get_last_error()
                 if code == 1060:
-                    raise ProxyBridgeError("ProxyBridge is not installed. Install the official Windows release first.")
+                    raise ProxyBridgeNotInstalled("ProxyBridge is not installed. Install the official Windows release first.")
                 raise self._error("OpenService", code)
 
             status = _ServiceStatusProcess()

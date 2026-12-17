@@ -4,7 +4,7 @@ import math
 
 class AutoRotateScheduler:
     def __init__(self, interval, is_connected, active_connections, connection_mode, rotate, report, log,
-                 tick_seconds=1, retry_seconds=15):
+                 is_busy=lambda: False, tick_seconds=1, retry_seconds=15):
         self.interval = interval
         self.is_connected = is_connected
         self.active_connections = active_connections
@@ -12,6 +12,7 @@ class AutoRotateScheduler:
         self.rotate = rotate
         self.report = report
         self.log = log
+        self.is_busy = is_busy
         self.tick_seconds = tick_seconds
         self.retry_seconds = retry_seconds
         self.enabled = False
@@ -77,6 +78,11 @@ class AutoRotateScheduler:
                 if remaining > 0:
                     self.report("Waiting", math.ceil(remaining))
                     await self._wait(min(self.tick_seconds, remaining))
+                    continue
+
+                if self.is_busy():
+                    self.report("Waiting for WARP operation", None)
+                    await self._wait(self.tick_seconds)
                     continue
 
                 if self.connection_mode() == "wait":

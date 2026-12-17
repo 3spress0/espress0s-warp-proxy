@@ -50,7 +50,7 @@ class ConfigTests(unittest.TestCase):
     def test_auto_rotate_validation(self):
         valid = {"auto_rotate_enabled": True, "auto_rotate_interval": 60,
                  "auto_rotate_connection_mode": "close", "auto_rotate_verify_ip": False}
-        self.assertEqual({key: load(self.write(json.dumps({key: value}))) [key] for key, value in valid.items()}, valid)
+        self.assertEqual({key: load(self.write(json.dumps({key: value})))[key] for key, value in valid.items()}, valid)
         invalid = [
             {"auto_rotate_enabled": 1},
             {"auto_rotate_enabled": None},

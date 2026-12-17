@@ -5,7 +5,7 @@ from pathlib import Path
 
 from socks5 import parse_url
 
-DEFAULTS = {"port": 8080, "poll_seconds": 2, "command": "", "upstream_socks5": "", "warp_proxy_port": 40000, "routing_mode": "proxy"}
+DEFAULTS = {"port": 8080, "poll_seconds": 2, "command": "", "upstream_socks5": "", "warp_proxy_port": 40000, "routing_mode": "proxy", "auto_rotate_enabled": False, "auto_rotate_interval": 300, "auto_rotate_connection_mode": "wait", "auto_rotate_verify_ip": True}
 APP_DIR = "Espress0-WARP-Proxy"
 
 
@@ -46,6 +46,10 @@ def load(path=None):
     if not isinstance(result["upstream_socks5"], str): raise ValueError("upstream_socks5 must be a string")
     if type(result["warp_proxy_port"]) is not int or not 1 <= result["warp_proxy_port"] <= 65535: raise ValueError("warp_proxy_port must be 1\u201365535")
     if result["routing_mode"] not in ("proxy", "full", "bridge"): raise ValueError("routing_mode must be proxy, full or bridge")
+    if type(result["auto_rotate_enabled"]) is not bool: raise ValueError("auto_rotate_enabled must be a boolean")
+    if type(result["auto_rotate_interval"]) is not int or not 60 <= result["auto_rotate_interval"] <= 86400: raise ValueError("auto_rotate_interval must be 60–86400 seconds")
+    if result["auto_rotate_connection_mode"] not in ("wait", "close", "immediate"): raise ValueError("auto_rotate_connection_mode must be wait, close or immediate")
+    if type(result["auto_rotate_verify_ip"]) is not bool: raise ValueError("auto_rotate_verify_ip must be a boolean")
     result["upstream_socks5"] = result["upstream_socks5"].strip()
     parse_url(result["upstream_socks5"])  # raises ValueError for invalid upstream settings
     return result

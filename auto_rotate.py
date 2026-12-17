@@ -34,10 +34,10 @@ class AutoRotateScheduler:
 
     def stop(self):
         self.enabled = False
-        if self.wakeup is not None:
-            self.wakeup.set()
-        else:
+        if self.task is None or self.task.done():
             self.report("Disabled", None)
+        elif self.wakeup is not None:
+            self.wakeup.set()
 
     def reset(self):
         if self.enabled and self.wakeup is not None:

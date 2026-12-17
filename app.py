@@ -215,6 +215,26 @@ def save_settings():
         events.put(("toast", "Could not save settings"))
 
 
+async def configure_auto_rotate_runtime(reset=False):
+    global auto_rotate_scheduler
+    if auto_rotate_scheduler is None:
+        auto_rotate_scheduler = AutoRotateScheduler(
+            config["auto_rotate_interval"], check_warp,
+            lambda: len(proxy.tasks) if proxy.server is not None else None,
+            lambda: config["auto_rotate_connection_mode"], auto_rotate_reconnect,
+            lambda state, remaining: events.put(("auto_rotate", (state, remaining))), log,
+            is_busy=lambda: bool(operation_lock and operation_lock.locked()) or routing_mode_busy or warp_command_busy
+        )
+    auto_rotate_scheduler.interval = config["auto_rotate_interval"]
+    if config["auto_rotate_enabled"]:
+        if not auto_rotate_scheduler.enabled or auto_rotate_scheduler.task is None or auto_rotate_scheduler.task.done():
+            auto_rotate_scheduler.start()
+        elif reset:
+            auto_rotate_scheduler.reset()
+    else:
+        auto_rotate_scheduler.stop()
+
+
 def submit(coroutine):
     future = asyncio.run_coroutine_threadsafe(coroutine, loop)
 

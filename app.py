@@ -196,6 +196,8 @@ log_entries = []
 update_busy = False
 auto_rotate_scheduler = None
 auto_rotate_display = "Disabled"
+auto_rotate_restore_proxy = False
+auto_rotate_restore_port = None
 
 
 #functions
@@ -224,7 +226,7 @@ async def configure_auto_rotate_runtime(reset=False):
     if auto_rotate_scheduler is None:
         auto_rotate_scheduler = AutoRotateScheduler(
             config["auto_rotate_interval"], check_warp,
-            lambda: len(proxy.tasks) if proxy.server is not None else None,
+            lambda: len(proxy.tasks) if proxy.server is not None else (0 if routing_mode in ("proxy", "bridge") else None),
             lambda: config["auto_rotate_connection_mode"], auto_rotate_reconnect,
             lambda state, remaining: events.put(("auto_rotate", (state, remaining))), log,
             is_busy=lambda: bool(operation_lock and operation_lock.locked()) or routing_mode_busy or warp_command_busy
@@ -464,7 +466,7 @@ def should_restart_launched_apps(proxy_was_running):
                                   or (reconnect_apps_mode == "follow" and close_launched_apps))
 
 
-async def reconnect_action(close_connected_apps=False, automatic=False, check_ip=True):
+async def reconnect_action(close_connected_apps=False, automatic=False, check_ip=True, restore_proxy=False, restore_port=None):
     # Disconnect -> wait -> connect -> wait -> restart the proxy -> check the new egress IP.
     global suppress_ip_refresh
     if cli_lock is None or operation_lock is None:
@@ -480,8 +482,8 @@ async def reconnect_action(close_connected_apps=False, automatic=False, check_ip
         events.put(("warp_busy", True))
         proxy_was_running = proxy.server is not None
         active_apps = alive_launched()
-        restore_local_proxy = proxy_was_running or (bool(active_apps) and routing_mode in ("proxy", "bridge"))
-        proxy_was_port = proxy.server.sockets[0].getsockname()[1] if proxy_was_running else port_value if restore_local_proxy else None
+        restore_local_proxy = proxy_was_running or restore_proxy or (bool(active_apps) and routing_mode in ("proxy", "bridge"))
+        proxy_was_port = proxy.server.sockets[0].getsockname()[1] if proxy_was_running else restore_port if restore_proxy else port_value if restore_local_proxy else None
         reconnect_apps = restore_local_proxy or routing_mode == "full"
         restart_launched = should_restart_launched_apps(reconnect_apps)
         apps_to_restart = []
@@ -497,7 +499,10 @@ async def reconnect_action(close_connected_apps=False, automatic=False, check_ip
                 elif not connected_pids:
                     log("No connected applications were found on the local proxy.")
             elif close_connected_apps:
-                log("No local proxy listener is running; EWP cannot identify connected proxy applications in Full WARP mode.")
+                if routing_mode == "full":
+                    log("No local proxy listener is running; EWP cannot identify device-wide Full WARP applications.")
+                else:
+                    log("No local proxy listener is running; no EWP proxy applications can be identified.")
 
             for process in active_apps:
                 connected = process.pid in connected_pids
@@ -571,10 +576,19 @@ async def reconnect_action(close_connected_apps=False, automatic=False, check_ip
 
 
 async def auto_rotate_reconnect():
-    return await reconnect_action(
+    global auto_rotate_restore_proxy, auto_rotate_restore_port
+    if proxy.server is not None:
+        auto_rotate_restore_proxy = True
+        auto_rotate_restore_port = proxy.server.sockets[0].getsockname()[1]
+    succeeded = await reconnect_action(
         close_connected_apps=config["auto_rotate_connection_mode"] == "close",
-        automatic=True, check_ip=config["auto_rotate_verify_ip"]
+        automatic=True, check_ip=config["auto_rotate_verify_ip"],
+        restore_proxy=auto_rotate_restore_proxy, restore_port=auto_rotate_restore_port
     )
+    if succeeded:
+        auto_rotate_restore_proxy = False
+        auto_rotate_restore_port = None
+    return succeeded
 
 
 async def proxy_only_action(target_mode=None):
@@ -1756,6 +1770,8 @@ def close_app():
         try:
             if auto_rotate_scheduler is not None:
                 auto_rotate_scheduler.stop()
+                if auto_rotate_scheduler.task is not None and not auto_rotate_scheduler.task.done():
+                    await auto_rotate_scheduler.task
             await close_launched(force=routing_mode == "bridge")
         except Exception as error:
             log("EWP will remain open because a launched process could not be closed: " + str(error))

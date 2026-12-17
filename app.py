@@ -462,16 +462,17 @@ def should_restart_launched_apps(proxy_was_running):
                                   or (reconnect_apps_mode == "follow" and close_launched_apps))
 
 
-async def reconnect_action():
+async def reconnect_action(close_connected_apps=False, automatic=False, check_ip=True):
     # Disconnect -> wait -> connect -> wait -> restart the proxy -> check the new egress IP.
     global suppress_ip_refresh
     if cli_lock is None or operation_lock is None:
         log("WARP discovery is not ready yet")
-        return
+        return False
     if operation_lock.locked():
         log("A WARP command is already in progress")
         events.put(("toast", "WARP is busy"))
-        return
+        return False
+    succeeded = False
     async with operation_lock:
         suppress_ip_refresh = True
         events.put(("warp_busy", True))
@@ -480,31 +481,52 @@ async def reconnect_action():
         restore_local_proxy = proxy_was_running or (bool(active_apps) and routing_mode in ("proxy", "bridge"))
         proxy_was_port = proxy.server.sockets[0].getsockname()[1] if proxy_was_running else port_value if restore_local_proxy else None
         reconnect_apps = restore_local_proxy or routing_mode == "full"
+        restart_launched = should_restart_launched_apps(reconnect_apps)
         apps_to_restart = []
         try:
+            connected_pids = set()
+            if close_connected_apps and proxy_was_running:
+                proxy_port_value = proxy.server.sockets[0].getsockname()[1]
+                connected_pids = set(await asyncio.to_thread(get_proxy_client_pids, proxy_port_value))
+                managed_pids = {process.pid for process in active_apps}
+                closed_external = await asyncio.to_thread(close_proxy_clients, proxy_port_value, managed_pids)
+                if closed_external:
+                    log("Closed " + str(len(closed_external)) + " external application(s) connected to the local proxy.")
+                elif not connected_pids:
+                    log("No connected applications were found on the local proxy.")
+            elif close_connected_apps:
+                log("No local proxy listener is running; EWP cannot identify connected proxy applications in Full WARP mode.")
+
+            for process in active_apps:
+                connected = process.pid in connected_pids
+                if not restart_launched and not (close_connected_apps and connected):
+                    continue
+                command = launched_commands.get(process)
+                if restart_launched and not command:
+                    log("Could not relaunch process " + str(process.pid) + ": original command was not recorded.")
+                    if not (close_connected_apps and connected):
+                        continue
+                if not await asyncio.to_thread(kill_tree, process):
+                    raise RuntimeError("Could not confirm process " + str(process.pid) + " exited; reconnect was aborted before disconnecting WARP.")
+                launched_commands.pop(process, None)
+                launched_executables.pop(process, None)
+                launched_modes.pop(process, None)
+                if restart_launched and command:
+                    apps_to_restart.append(command)
+                elif close_connected_apps and connected:
+                    log("Closed connected EWP-launched process " + str(process.pid) + "; it will not be restarted.")
             if active_apps:
-                if should_restart_launched_apps(reconnect_apps):
-                    for process in active_apps:
-                        command = launched_commands.get(process)
-                        if not command:
-                            log("Could not relaunch process " + str(process.pid) + ": original command was not recorded.")
-                            continue
-                        if not await asyncio.to_thread(kill_tree, process):
-                            raise RuntimeError("Could not confirm process " + str(process.pid) + " exited; reconnect was aborted before disconnecting WARP.")
-                        launched_commands.pop(process, None)
-                        launched_executables.pop(process, None)
-                        launched_modes.pop(process, None)
-                        apps_to_restart.append(command)
-                    await cleanup_bridge_routes()
-                    if apps_to_restart:
-                        log("Closed " + str(len(apps_to_restart)) + " launched app(s) for restart after WARP reconnect.")
-                elif active_apps:
+                await cleanup_bridge_routes()
+                if apps_to_restart:
+                    log("Closed " + str(len(apps_to_restart)) + " launched app(s) for restart after WARP reconnect.")
+                remaining_apps = [process for process in active_apps if process.poll() is None]
+                if remaining_apps:
                     if routing_mode == "bridge":
-                        log(str(len(active_apps)) + " Bridge-routed app(s) remain open; their TCP connections stay intercepted but cannot connect while the local proxy restarts.")
+                        log(str(len(remaining_apps)) + " Bridge-routed app(s) remain open; their TCP connections stay intercepted but cannot connect while the local proxy restarts.")
                     elif routing_mode == "full":
-                        log(str(len(active_apps)) + " launched app(s) remain open and may use the normal connection while WARP reconnects.")
+                        log(str(len(remaining_apps)) + " launched app(s) remain open and may use the normal connection while WARP reconnects.")
                     else:
-                        log(str(len(active_apps)) + " launched app(s) were left running and may connect directly while the local proxy reconnects.")
+                        log(str(len(remaining_apps)) + " launched app(s) were left running and may connect directly while the local proxy reconnects.")
             if proxy_was_running:
                 await stop_proxy(close_apps=False)
             if await check_warp(force=True):
@@ -530,6 +552,7 @@ async def reconnect_action():
                     except Exception as error:
                         log("Could not relaunch app: " + str(error))
             events.put(("toast", "Reconnected"))
+            succeeded = True
         except Exception as error:
             log("Reconnect failed: " + str(error))
             if apps_to_restart:
@@ -538,7 +561,18 @@ async def reconnect_action():
         finally:
             suppress_ip_refresh = False
             events.put(("warp_busy", False))
-    await refresh_ips()
+    if succeeded and not automatic and auto_rotate_scheduler is not None:
+        auto_rotate_scheduler.reset()
+    if check_ip:
+        await refresh_ips()
+    return succeeded
+
+
+async def auto_rotate_reconnect():
+    return await reconnect_action(
+        close_connected_apps=config["auto_rotate_connection_mode"] == "close",
+        automatic=True, check_ip=config["auto_rotate_verify_ip"]
+    )
 
 
 async def proxy_only_action(target_mode=None):

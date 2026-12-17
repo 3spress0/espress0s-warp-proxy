@@ -22,6 +22,8 @@ from tkinter import ttk, messagebox, filedialog
 import updates
 from banner import print_banner
 from config import DEFAULTS, load, resolve_config_path, save
+from auto_rotate import AutoRotateScheduler
+from proxy_processes import close_proxy_clients, get_proxy_client_pids
 from launcher import executable_name, launch
 from proxybridge import ProxyBridgeClient, ProxyBridgeError, ProxyBridgeNotInstalled
 from proxybridge_installer import install_proxybridge
@@ -30,7 +32,7 @@ from ip_diagnostics import warp_adapter, fetch_ip, fetch_ip_via_proxy, ipv6_pref
 from proxy import LocalProxy
 from warp import Warp, describe_mode, mode_is_local_proxy, mode_routes_traffic
 
-APP_VERSION = "2.8.1"
+APP_VERSION = "2.9.0"
 
 #colours
 BG = "#101615"
@@ -192,6 +194,8 @@ diag_win = None
 output = None
 log_entries = []
 update_busy = False
+auto_rotate_scheduler = None
+auto_rotate_display = "Disabled"
 
 
 #functions
@@ -408,6 +412,7 @@ async def initialize():
         log("SOCKS5 upstream enabled: socks5://" + proxy.upstream[0] + ":" + str(proxy.upstream[1]))
 
     await refresh_mode()
+    await configure_auto_rotate_runtime()
     if routing_mode in ("proxy", "bridge") and warp_mode and mode_is_local_proxy(warp_mode):
         proxy.upstream = ("127.0.0.1", config["warp_proxy_port"])
         log("Routing mode " + routing_mode_label(routing_mode) + ": local proxy upstream set to WARP SOCKS5.")

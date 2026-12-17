@@ -231,6 +231,8 @@ async def configure_auto_rotate_runtime(reset=False):
         )
     auto_rotate_scheduler.interval = config["auto_rotate_interval"]
     if config["auto_rotate_enabled"]:
+        if auto_rotate_scheduler.failed and auto_rotate_scheduler.task is not None and not auto_rotate_scheduler.task.done():
+            await auto_rotate_scheduler.task
         if not auto_rotate_scheduler.enabled or auto_rotate_scheduler.task is None or auto_rotate_scheduler.task.done():
             auto_rotate_scheduler.start()
         elif reset:
@@ -1376,6 +1378,11 @@ def open_auto_rotate():
         except ValueError:
             hint.config(text="Interval must be 60–86400 seconds")
             return
+        if enabled.get() and mode.get() == "close" and not (config["auto_rotate_enabled"] and config["auto_rotate_connection_mode"] == "close"):
+            if not messagebox.askyesno("Close connected proxy apps",
+                                       "Auto Rotate will force-terminate processes connected to EWP's local proxy, including their child processes. "
+                                       "Other windows or tabs in those processes may close, and unsaved work may be lost. Continue?"):
+                return
         config["auto_rotate_enabled"] = enabled.get()
         config["auto_rotate_interval"] = seconds
         config["auto_rotate_connection_mode"] = mode.get()

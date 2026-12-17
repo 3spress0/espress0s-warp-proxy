@@ -1328,6 +1328,70 @@ def dark_window(title, size):
     win.transient(root)
     return win
 
+def open_auto_rotate():
+    win = dark_window("Auto Rotate", "500x520")
+    win.resizable(False, False)
+    enabled = tk.BooleanVar(value=config["auto_rotate_enabled"])
+    verify_ip = tk.BooleanVar(value=config["auto_rotate_verify_ip"])
+    mode = tk.StringVar(value=config["auto_rotate_connection_mode"])
+    tk.Label(win, text="Automatic WARP reconnection", bg=BG, fg=TEXT,
+             font=("Segoe UI", 12, "bold")).pack(anchor="w", padx=20, pady=(18, 8))
+    ttk.Checkbutton(win, text="Enable Auto Rotate", variable=enabled).pack(anchor="w", padx=20)
+    row = tk.Frame(win, bg=BG)
+    row.pack(fill="x", padx=20, pady=(14, 8))
+    tk.Label(row, text="Interval (seconds)", bg=BG, fg=MUTED, font=("Segoe UI", 9)).pack(side="left")
+    interval = ttk.Entry(row, width=9, justify="center")
+    interval.insert(0, str(config["auto_rotate_interval"]))
+    interval.pack(side="right")
+    tk.Label(win, text="Connection handling", bg=BG, fg=TEXT, font=("Segoe UI", 10, "bold")).pack(anchor="w", padx=20, pady=(10, 4))
+    choices = (("wait", "Wait for idle"), ("close", "Close connected proxy apps"), ("immediate", "Rotate immediately"))
+    for value, label in choices:
+        ttk.Radiobutton(win, text=label, value=value, variable=mode).pack(anchor="w", padx=24, pady=2)
+    description = tk.Label(win, text="", bg=BG, fg=MUTED, font=("Segoe UI", 9), justify="left",
+                           wraplength=450, anchor="w")
+    description.pack(fill="x", padx=24, pady=(5, 10))
+
+    def update_description(*_):
+        descriptions = {
+            "wait": "Waits until EWP's local proxy has no active connections. Full WARP device-wide traffic cannot be inspected, so this policy cannot wait for those connections.",
+            "close": "Finds processes connected to EWP's local proxy and terminates them with their child process trees. This can close other windows or tabs in the same process. External apps cannot be restarted.",
+            "immediate": "Reconnects as soon as the interval expires. Existing connections are interrupted, but applications are not deliberately terminated."
+        }
+        description.config(text=descriptions[mode.get()])
+    mode.trace_add("write", update_description)
+    update_description()
+    ttk.Checkbutton(win, text="Check public IP after rotation", variable=verify_ip).pack(anchor="w", padx=20, pady=(3, 5))
+    tk.Label(win, textvariable=auto_rotate_status, bg=BG, fg=GREEN, font=("Segoe UI", 9)).pack(anchor="w", padx=20, pady=(8, 2))
+    tk.Label(win, text="Auto Rotate is off by default. Settings are saved for the next launch. "
+             "Cloudflare does not guarantee a different IP after reconnecting.",
+             bg=BG, fg=FAINT, font=("Segoe UI", 8), justify="left", wraplength=450).pack(anchor="w", padx=20, pady=(4, 10))
+    hint = tk.Label(win, text="", bg=BG, fg=RED, font=("Segoe UI", 9))
+    hint.pack(anchor="w", padx=20)
+
+    def save_auto_rotate():
+        try:
+            seconds = int(interval.get().strip())
+            if not 60 <= seconds <= 86400:
+                raise ValueError()
+        except ValueError:
+            hint.config(text="Interval must be 60–86400 seconds")
+            return
+        config["auto_rotate_enabled"] = enabled.get()
+        config["auto_rotate_interval"] = seconds
+        config["auto_rotate_connection_mode"] = mode.get()
+        config["auto_rotate_verify_ip"] = verify_ip.get()
+        save_settings()
+        submit(configure_auto_rotate_runtime(reset=True))
+        toast("Auto Rotate enabled" if enabled.get() else "Auto Rotate disabled")
+        win.destroy()
+
+    buttons = tk.Frame(win, bg=BG)
+    buttons.pack(fill="x", padx=20, pady=(8, 16))
+    ttk.Button(buttons, text="Save", style="Accent.TButton", command=save_auto_rotate).pack(side="right")
+    ttk.Button(buttons, text="Cancel", command=win.destroy).pack(side="right", padx=(0, 8))
+    interval.focus_set()
+
+
 def open_port_dialog():
     if proxy_port is not None:
         toast("Stop the proxy to change the port")
@@ -1578,7 +1642,7 @@ def apply_state():
                     fill=GREEN if running else MUTED)
 
 def update_ui():
-    global current_status, proxy_port, proxy_since, active_connections, warp_command_busy, warp_mode, routing_mode, tick
+    global current_status, proxy_port, proxy_since, active_connections, warp_command_busy, warp_mode, routing_mode, tick, auto_rotate_display
     changed = False
     try:
         while True:
@@ -1615,6 +1679,15 @@ def update_ui():
                 for var in (ipv4_text, ipv6_text, prefix_text, adapter_text, path_text):
                     var.set("Not connected")
                 comparison_text.set("Waiting for a new connection")
+            elif kind == "auto_rotate":
+                state, remaining = value
+                if state in ("Waiting", "Paused - WARP disconnected", "Retrying") and remaining is not None:
+                    auto_rotate_display = state + " " + fmt_uptime(remaining)
+                elif state == "Waiting for idle" and remaining is not None:
+                    auto_rotate_display = state + " (" + str(remaining) + " active)"
+                else:
+                    auto_rotate_display = state
+                auto_rotate_status.set(auto_rotate_display)
             elif kind == "mode":
                 warp_mode = value
                 mode_text.set((describe_mode(value) + " (" + value + ")") if value else "Unknown")
@@ -1674,6 +1747,8 @@ def close_app():
 
     async def cleanup():
         try:
+            if auto_rotate_scheduler is not None:
+                auto_rotate_scheduler.stop()
             await close_launched(force=routing_mode == "bridge")
         except Exception as error:
             log("EWP will remain open because a launched process could not be closed: " + str(error))
@@ -1750,6 +1825,7 @@ checked_text = tk.StringVar(value="Never")
 comparison_text = tk.StringVar(value="No prior connection to compare")
 ip_error_text = tk.StringVar(value="")
 mode_text = tk.StringVar(value="Not read yet")
+auto_rotate_status = tk.StringVar(value=auto_rotate_display)
 
 frame = tk.Frame(root, bg=BG, padx=20, pady=14)
 frame.pack(fill="both", expand=True)
@@ -1789,6 +1865,7 @@ def show_menu(_event=None):
     running = proxy_port is not None
     warp_ready = warp.path is not None and not routing_mode_busy and not warp_command_busy and current_status not in ("connecting", "disconnecting")
     items = [("Launch app\u2026", open_launcher, running or (routing_mode == "full" and current_status == "connected")),
+             ("Auto Rotate: " + ("On" if config["auto_rotate_enabled"] else "Off"), open_auto_rotate, True),
              ("Routing mode: " + routing_mode_label(routing_mode), open_routing_mode, warp_ready),
              ("Copy proxy URL", copy_url, running),
              ("Port: " + str(port_value) + "\u2026", open_port_dialog, True),

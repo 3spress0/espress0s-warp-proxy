@@ -5,7 +5,7 @@ import struct
 import subprocess
 
 
-_ACTIVE_STATES = {3, 4, 5, 6, 8, 9, 10}
+_ACTIVE_STATES = {3, 4, 5, 6, 7, 8, 9, 10}
 _ERROR_INSUFFICIENT_BUFFER = 122
 _TCP_TABLE_OWNER_PID_ALL = 5
 _AF_INET = 2

@@ -4,5 +4,9 @@
   "command": "\"C:\\Program Files\\Example\\example.exe\"",
   "upstream_socks5": "",
   "warp_proxy_port": 40000,
-  "routing_mode": "proxy"
+  "routing_mode": "proxy",
+  "auto_rotate_enabled": false,
+  "auto_rotate_interval": 300,
+  "auto_rotate_connection_mode": "wait",
+  "auto_rotate_verify_ip": true
 }

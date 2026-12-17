@@ -30,8 +30,8 @@ class ProxyProcessTests(unittest.TestCase):
         closed = close_proxy_clients(8080, own_pid=999)
         self.assertEqual(closed, [100, 101])
         self.assertEqual(run.call_count, 2)
-        self.assertEqual(run.call_args_list[0].args[0], ["taskkill", "/PID", "101", "/T", "/F"])
-        self.assertEqual(run.call_args_list[1].args[0], ["taskkill", "/PID", "100", "/T", "/F"])
+        self.assertEqual(run.call_args_list[0].args[0], ["taskkill", "/PID", "100", "/T", "/F"])
+        self.assertEqual(run.call_args_list[1].args[0], ["taskkill", "/PID", "101", "/T", "/F"])
 
     @patch("proxy_processes.get_proxy_client_pids", side_effect=[[100], [100]])
     @patch("proxy_processes.subprocess.run")

@@ -16,7 +16,7 @@ VSVersionInfo(
         StringStruct('FileDescription', "Espress0's WARP Proxy"),
         StringStruct('FileVersion', '2.9.0'),
         StringStruct('InternalName', 'Espress0-WARP-Proxy'),
-        StringStruct('LegalCopyright', 'Copyright (c) 2026 Espress0'),
+        StringStruct('LegalCopyright', 'Copyright (c) 2026 3spress0'),
         StringStruct('OriginalFilename', 'Espress0-WARP-Proxy.exe'),
         StringStruct('ProductName', "Espress0's WARP Proxy"),
         StringStruct('ProductVersion', '2.9.0')

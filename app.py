@@ -154,6 +154,8 @@ except (ValueError, OSError) as error:
     config = dict(DEFAULTS)
     config_error = str(error)
 
+ip_permission = object() if config["external_ip_checks"] else None
+settings_lock = threading.Lock()
 events = queue.Queue()
 loop = asyncio.new_event_loop()
 warp = Warp()
@@ -218,7 +220,8 @@ def log(text):
 def save_settings():
     config["port"] = port_value
     try:
-        save(config, CONFIG_PATH)
+        with settings_lock:
+            save(config, CONFIG_PATH)
     except OSError as error:
         log("Could not save settings: " + str(error))
         events.put(("toast", "Could not save settings"))
@@ -306,8 +309,29 @@ def current_health_key():
     return (connection_epoch, warp_mode, proxy.server, proxy.upstream)
 
 
+def permitted_ip_fetch(permission, function, *args):
+    if permission is None or ip_permission is not permission:
+        return None
+    return function(*args)
+
+
+def reset_ip_history():
+    global ip_pending, last_ip_success, session_ips, previous_ips
+    ip_pending = False
+    last_ip_success = None
+    session_ips = {"ipv4": None, "ipv6": None}
+    previous_ips = None
+
+
 async def refresh_ips():
     global session_ips, ip_pending, last_ip_success
+    permission = ip_permission
+    if permission is None:
+        return
+
+    def ip_event(kind, value):
+        events.put((kind, (permission, value)))
+
     if ip_lock is None:
         log("IP diagnostics are not ready yet")
         return
@@ -318,8 +342,10 @@ async def refresh_ips():
         if not await check_warp():
             log("IP check skipped: WARP is not connected")
             return
+        if ip_permission is not permission:
+            return
         epoch = connection_epoch
-        events.put(("ip_busy", True))
+        ip_event("ip_busy", True)
         key = None
         try:
             await refresh_mode()
@@ -331,20 +357,28 @@ async def refresh_ips():
                 port = proxy.server.sockets[0].getsockname()[1]
                 adapter = {"name": "local proxy", "ipv6": []}
                 path = "Local proxy 127.0.0.1:" + str(port)
-                tasks = [asyncio.to_thread(fetch_ip_via_proxy, "127.0.0.1", port, socket.AF_INET),
-                         asyncio.to_thread(fetch_ip_via_proxy, "127.0.0.1", port, socket.AF_INET6)]
+                fetch = fetch_ip_via_proxy
+                args4, args6 = ("127.0.0.1", port, socket.AF_INET), ("127.0.0.1", port, socket.AF_INET6)
             else:
                 if proxy.upstream and warp_mode and mode_routes_traffic(warp_mode) is False:
                     raise RuntimeError("IP checks need a WARP tunnel adapter; WARP is in " + describe_mode(warp_mode) + " mode.")
                 adapter = await asyncio.to_thread(warp_adapter)
                 path = "WARP adapter " + str(adapter["name"])
-                tasks = [asyncio.to_thread(fetch_ip, socket.AF_INET, adapter["index"]),
-                         asyncio.to_thread(fetch_ip, socket.AF_INET6, adapter["index"])]
+                fetch = fetch_ip
+                args4, args6 = (socket.AF_INET, adapter["index"]), (socket.AF_INET6, adapter["index"])
             if not await check_warp() or epoch != connection_epoch:
                 raise RuntimeError("WARP changed while inspecting the adapter")
+            if ip_permission is not permission:
+                return
+            tasks = [asyncio.to_thread(permitted_ip_fetch, permission, fetch, *args)
+                     for args in (args4, args6)]
             result4, result6 = await asyncio.gather(*tasks, return_exceptions=True)
+            if ip_permission is not permission:
+                return
             if not await check_warp() or epoch != connection_epoch or key != current_health_key():
                 raise RuntimeError("WARP or proxy changed during the IP check; results discarded")
+            if ip_permission is not permission:
+                return
             results = {}
             for name, value in (("ipv4", result4), ("ipv6", result6)):
                 if isinstance(value, BaseException):
@@ -360,20 +394,22 @@ async def refresh_ips():
             if previous_ips is not None:
                 comparison = "IPv4: " + compare_addresses(previous_ips["ipv4"], results["ipv4"])
                 comparison += "  |  IPv6: " + compare_addresses(previous_ips["ipv6"], results["ipv6"])
-            events.put(("ips", {"ipv4": results["ipv4"], "ipv6": results["ipv6"],
+            ip_event("ips", {"ipv4": results["ipv4"], "ipv6": results["ipv6"],
                                 "prefix": ipv6_prefix(results["ipv6"]) if results["ipv6"] else None,
                                 "adapter": ", ".join(adapter["ipv6"]) or ("Not inspected" if via_proxy else "Unavailable"),
                                 "path": path,
-                                "time": last_check, "comparison": comparison}))
-            events.put(("health_probe", Probe(key, time.monotonic(), bool(results["ipv4"]), bool(results["ipv6"]))))
+                                "time": last_check, "comparison": comparison})
+            ip_event("health_probe", Probe(key, time.monotonic(), bool(results["ipv4"]), bool(results["ipv6"])))
             log("IP check finished " + ("through the local proxy." if via_proxy else "on adapter " + str(adapter["name"]) + "."))
         except Exception as error:
+            if ip_permission is not permission:
+                return
             log("IP check failed: " + str(error))
-            events.put(("ip_error", str(error)))
+            ip_event("ip_error", str(error))
             if key is not None and key == current_health_key():
-                events.put(("health_probe", Probe(key, time.monotonic(), False, False)))
+                ip_event("health_probe", Probe(key, time.monotonic(), False, False))
         finally:
-            events.put(("ip_busy", False))
+            ip_event("ip_busy", False)
             if ip_pending:
                 ip_pending = False
                 if warp_status == "connected":
@@ -381,7 +417,8 @@ async def refresh_ips():
 
 
 def refresh_button():
-    submit(refresh_ips())
+    if ip_permission is not None:
+        submit(refresh_ips())
 
 
 proxy = LocalProxy(check_warp, log, upstream=config["upstream_socks5"])
@@ -1046,8 +1083,9 @@ def spin_tick():
 def set_ip_busy(busy):
     global ip_busy_state
     ip_busy_state = busy
-    refresh_ip_button.state(["disabled"] if busy else ["!disabled"])
+    refresh_ip_button.state(["disabled"] if busy or ip_permission is None else ["!disabled"])
     reconnect_ip_button.state(["disabled"] if busy else ["!disabled"])
+    reconnect_ip_button.config(text="Reconnect & check" if ip_permission is not None else "Reconnect WARP")
     refresh_ip_button.config(text="Checking\u2026" if busy else "Check IPs", style="TButton" if busy else "Accent.TButton")
     if busy:
         ip_error_text.set("")
@@ -1055,6 +1093,46 @@ def set_ip_busy(busy):
             var.set("Checking\u2026")
         if spin_job is None:
             spin_tick()
+
+def update_ip_privacy_ui():
+    enabled = ip_permission is not None
+    ip_privacy_button.config(text="Disable external IP checks" if enabled else "Enable external IP checks")
+    set_ip_busy(False)
+    ip_error_text.set("")
+    for var in (ipv4_text, ipv6_text, prefix_text, adapter_text, path_text, checked_text, comparison_text):
+        var.set("Not checked" if enabled else "Disabled")
+    update_health()
+
+
+def toggle_ip_privacy():
+    global ip_permission, health_probe, health_checking
+    enabled = ip_permission is None
+    if enabled and not messagebox.askyesno(
+            "Enable external IP checks?",
+            "EWP will contact ipify over the internet on connection changes and when you run a check. "
+            "ipify sees the public IP of the request. This is optional and can be turned off here.",
+            parent=ip_win):
+        return
+    if not enabled:
+        ip_permission = None
+    try:
+        with settings_lock:
+            config["external_ip_checks"] = enabled
+            save(config, CONFIG_PATH)
+    except OSError as error:
+        config["external_ip_checks"] = False
+        messagebox.showwarning("Could not save setting",
+                               "External IP checks are off for this session. Check the configuration before restarting.\n" + str(error),
+                               parent=ip_win)
+        enabled = False
+    loop.call_soon_threadsafe(reset_ip_history)
+    health_probe, health_checking = None, False
+    if enabled:
+        ip_permission = object()
+    update_ip_privacy_ui()
+    if enabled:
+        refresh_button()
+
 
 #UI actions (Tk thread)
 def confirm_close_connections(title):
@@ -1615,6 +1693,8 @@ def update_health():
                       and not routing_mode_busy and not warp_command_busy)
     text, level = describe_health(current_status, configured, current_health_key(), health_probe,
                                   health_checking, time.monotonic())
+    if ip_permission is None and configured and current_status == "connected":
+        text, level = "Route configured; external IP checks off", "muted"
     health_label.config(text=text, fg={"ok": GREEN, "warning": AMBER, "muted": MUTED}[level])
 
 
@@ -1625,6 +1705,10 @@ def update_ui():
     try:
         while True:
             kind, value = events.get_nowait()
+            if kind in {"ips", "ip_error", "ip_busy", "health_probe"}:
+                permission, value = value
+                if ip_permission is not permission:
+                    continue
             if kind == "status":
                 current_status = value; changed = True
             elif kind == "warp_busy":
@@ -1657,7 +1741,7 @@ def update_ui():
                 path_text.set(value["path"])
                 checked_text.set(value["time"] or "No successful check")
                 comparison_text.set(value["comparison"])
-            elif kind == "ips_clear":
+            elif kind == "ips_clear" and ip_permission is not None:
                 ip_error_text.set("")
                 for var in (ipv4_text, ipv6_text, prefix_text, adapter_text, path_text):
                     var.set("Not connected")
@@ -1862,7 +1946,7 @@ def show_menu(_event=None):
              ("Copy PowerShell env", copy_env, running),
              ("Close apps with proxy: " + ("On" if close_launched_apps else "Off"), toggle_close_launched, True),
              ("Reconnect apps: " + reconnect_apps_label(), toggle_reconnect_apps, True), None,
-             ("WARP IP details", lambda: open_window(ip_win), True), ("Reconnect & check IP", reconnect_toggle, warp_ready),
+             ("WARP IP details", lambda: open_window(ip_win), True), (("Reconnect & check IP" if ip_permission is not None else "Reconnect WARP"), reconnect_toggle, warp_ready),
              ("Diagnostics", open_diagnostics, True), ("Check for updates", lambda: submit(update_check()), True),
              ("About & limits", open_about, True), None,
               ("Hide to system tray", hide_to_tray, sys.platform == "win32"), ("Quit", close_app, True)]
@@ -1973,7 +2057,7 @@ info3 = tk.Label(center, text="", bg=BG, fg=AMBER, wraplength=px(320), font=("Se
 info3.pack(pady=(8, 0))
 health_label = tk.Label(center, text="Egress not checked", bg=BG, fg=MUTED, font=("Segoe UI", 10))
 health_label.pack(pady=(12, 0))
-ttk.Button(center, text="Check connection", command=lambda: (open_window(ip_win), refresh_button())).pack(pady=(6, 0))
+ttk.Button(center, text="Connection details", command=lambda: open_window(ip_win)).pack(pady=(6, 0))
 tk.Label(center, text="Egress checks do not prove app routing.", bg=BG, fg=MUTED, font=("Segoe UI", 8)).pack(pady=(4, 0))
 
 #toast line
@@ -2003,8 +2087,8 @@ def open_window(win):
 
 ip_win = tk.Toplevel(root)
 ip_win.title("WARP IP details")
-ip_win.geometry(f"{px(580)}x{px(360)}")
-ip_win.minsize(px(480), px(340))
+ip_win.geometry(f"{px(600)}x{px(440)}")
+ip_win.minsize(px(515), px(400))
 ip_win.configure(bg=BG)
 ip_win.withdraw()
 ip_win.protocol("WM_DELETE_WINDOW", ip_win.withdraw)
@@ -2020,6 +2104,8 @@ reconnect_ip_button.pack(side="right", padx=(0, 8))
 spinner_blank = tk.PhotoImage(width=px(26), height=px(26))
 ip_spinner = tk.Label(ip_head, image=spinner_blank, bg=BG, borderwidth=0)
 ip_spinner.pack(side="right", padx=(0, 12))
+ip_privacy_button = ttk.Button(ip_inner, command=toggle_ip_privacy)
+ip_privacy_button.pack(anchor="w", pady=(0, 10))
 ip_grid = tk.Frame(ip_inner, bg=BG)
 ip_grid.pack(fill="x")
 ip_grid.columnconfigure(1, weight=1)
@@ -2036,6 +2122,7 @@ root.bind("<Control-d>", lambda e: open_diagnostics())
 root.bind("<Control-q>", lambda e: close_app())
 root.bind("<F10>", show_menu)
 apply_state()
+update_ip_privacy_ui()
 print_banner() #also works when the launcher starts from a terminal
 threading.Thread(target=loop.run_forever, daemon=True).start()
 root.protocol("WM_DELETE_WINDOW", close_app)

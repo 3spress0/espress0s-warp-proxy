@@ -1,0 +1,69 @@
+name: Unsigned Windows preview
+
+on:
+  pull_request:
+    paths:
+      - '**.py'
+      - 'config.example.json'
+      - 'assets/**'
+      - 'vendor/**'
+      - 'LICENSE'
+      - '.github/workflows/preview.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  preview:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Verify Tk and package
+        shell: pwsh
+        run: |
+          python -c "import tkinter; assert tkinter.TkVersion == 8.6, tkinter.TkVersion"
+          python -m pip install --upgrade pyinstaller
+          python -m PyInstaller --clean --noconfirm --onefile --windowed --name "Espress0-WARP-Proxy" --icon "assets\icon.ico" --version-file "assets\version_info.txt" --add-data "assets;assets" --add-data "vendor\azure;vendor\azure" --add-data "LICENSE;." app.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item LICENSE "dist\LICENSE.txt"
+          Copy-Item "vendor\azure\LICENSE" "dist\Azure-theme-LICENSE.txt"
+          Copy-Item PRIVACY.md,UNINSTALL.md,CODE_SIGNING.md dist
+          $hash = (Get-FileHash "dist\Espress0-WARP-Proxy.exe" -Algorithm SHA256).Hash
+          "$hash  Espress0-WARP-Proxy.exe`r`n" | Set-Content -NoNewline -Encoding ascii "dist\Espress0-WARP-Proxy.exe.sha256"
+      - name: Smoke test packaged application without WARP
+        shell: pwsh
+        run: |
+          $env:ESPRESS0_WARP_PROXY_CONFIG = Join-Path $env:RUNNER_TEMP "ewp-preview-config.json"
+          # Hosted runner only. Do not start WARP or install ProxyBridge.
+          $process = Start-Process (Resolve-Path "dist\Espress0-WARP-Proxy.exe") -PassThru
+          try {
+            $window = $null
+            $deadline = (Get-Date).AddSeconds(45)
+            while ((Get-Date) -lt $deadline) {
+              $window = Get-Process -Name "Espress0-WARP-Proxy" -ErrorAction SilentlyContinue |
+                Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle -eq "WARP Proxy" } |
+                Select-Object -First 1
+              if ($window) { break }
+              Start-Sleep -Seconds 1
+            }
+            if (-not $window) { throw "Packaged EWP main window did not appear" }
+            Write-Host "Packaged EWP main window opened."
+            if (-not $window.CloseMainWindow()) { throw "Could not close the EWP main window" }
+            if (-not $window.WaitForExit(15000)) { throw "EWP window did not exit" }
+          } finally {
+            if (-not $process.HasExited) { $process | Stop-Process -Force -ErrorAction SilentlyContinue }
+            Get-Process -Name "Espress0-WARP-Proxy" -ErrorAction SilentlyContinue |
+              Stop-Process -Force -ErrorAction SilentlyContinue
+          }
+      - name: Upload unsigned artifact (not a release)
+        id: unsigned-artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ewp-unsigned-preview
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7

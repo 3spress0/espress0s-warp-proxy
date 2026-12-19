@@ -20,6 +20,10 @@ import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
 
 import updates
+from app_manager import AppManager
+from connection_health import Probe, describe_health
+from managed_processes import stop_selected
+from tray import Tray
 from banner import print_banner
 from config import DEFAULTS, load, resolve_config_path, save
 from launcher import executable_name, launch
@@ -30,7 +34,7 @@ from ip_diagnostics import warp_adapter, fetch_ip, fetch_ip_via_proxy, ipv6_pref
 from proxy import LocalProxy
 from warp import Warp, describe_mode, mode_is_local_proxy, mode_routes_traffic
 
-APP_VERSION = "2.8.1"
+APP_VERSION = "2.9.0"
 
 #colours
 BG = "#101615"
@@ -167,6 +171,8 @@ previous_ips = None
 ip_pending = False
 suppress_ip_refresh = False
 last_ip_success = None
+health_probe = None
+health_checking = False
 current_status = "unknown"
 proxy_port = None
 proxy_since = None
@@ -182,6 +188,9 @@ routing_mode = config["routing_mode"]
 routing_mode_busy = False
 launched_executables = {}
 launched_modes = {}
+launched_started = {}
+app_lock = None
+closing_app = False
 port_value = config["port"]
 proxy_only_previous_mode = None
 proxy_only_previous_upstream = None
@@ -293,6 +302,10 @@ async def refresh_mode():
     events.put(("mode", mode))
 
 
+def current_health_key():
+    return (connection_epoch, warp_mode, proxy.server, proxy.upstream)
+
+
 async def refresh_ips():
     global session_ips, ip_pending, last_ip_success
     if ip_lock is None:
@@ -307,8 +320,10 @@ async def refresh_ips():
             return
         epoch = connection_epoch
         events.put(("ip_busy", True))
+        key = None
         try:
             await refresh_mode()
+            key = current_health_key()
             via_proxy = bool(proxy.upstream and warp_mode and mode_is_local_proxy(warp_mode))
             if via_proxy and proxy.server is None:
                 raise RuntimeError("Start the local proxy to check the WARP egress IP in Local proxy mode.")
@@ -328,8 +343,8 @@ async def refresh_ips():
             if not await check_warp() or epoch != connection_epoch:
                 raise RuntimeError("WARP changed while inspecting the adapter")
             result4, result6 = await asyncio.gather(*tasks, return_exceptions=True)
-            if not await check_warp() or epoch != connection_epoch:
-                raise RuntimeError("WARP changed during the IP check; results discarded")
+            if not await check_warp() or epoch != connection_epoch or key != current_health_key():
+                raise RuntimeError("WARP or proxy changed during the IP check; results discarded")
             results = {}
             for name, value in (("ipv4", result4), ("ipv6", result6)):
                 if isinstance(value, BaseException):
@@ -350,10 +365,13 @@ async def refresh_ips():
                                 "adapter": ", ".join(adapter["ipv6"]) or ("Not inspected" if via_proxy else "Unavailable"),
                                 "path": path,
                                 "time": last_check, "comparison": comparison}))
+            events.put(("health_probe", Probe(key, time.monotonic(), bool(results["ipv4"]), bool(results["ipv6"]))))
             log("IP check finished " + ("through the local proxy." if via_proxy else "on adapter " + str(adapter["name"]) + "."))
         except Exception as error:
             log("IP check failed: " + str(error))
             events.put(("ip_error", str(error)))
+            if key is not None and key == current_health_key():
+                events.put(("health_probe", Probe(key, time.monotonic(), False, False)))
         finally:
             events.put(("ip_busy", False))
             if ip_pending:
@@ -371,11 +389,12 @@ configured_upstream = proxy.upstream #what to restore if the app did not make th
 bridge = ProxyBridgeClient(log)
 
 async def initialize():
-    global cli_lock, operation_lock, ip_lock, status_probe_lock
+    global cli_lock, operation_lock, ip_lock, status_probe_lock, app_lock
     cli_lock = asyncio.Lock()
     operation_lock = asyncio.Lock()
     ip_lock = asyncio.Lock()
     status_probe_lock = asyncio.Lock()
+    app_lock = asyncio.Lock()
     try:
         commands = await asyncio.to_thread(warp.discover)
         log("CLI: " + str(warp.path))
@@ -394,7 +413,9 @@ async def initialize():
 
     while True:
         await check_and_stop(lambda: check_warp(force=True), proxy, lambda: stop_proxy(automatic=True), log)
-        await cleanup_bridge_routes()
+        async with app_lock:
+            await cleanup_bridge_routes()
+            publish_apps()
         events.put(("metrics", len(proxy.tasks)))
         await asyncio.sleep(config["poll_seconds"])
 
@@ -631,6 +652,8 @@ async def start_proxy(port):
         events.put(("proxy", actual_port))
         via = (" via SOCKS5 " + proxy.upstream[0] + ":" + str(proxy.upstream[1])) if proxy.upstream else ""
         log("Proxy started at http://" + host + ":" + str(actual_port) + via)
+        if not suppress_ip_refresh:
+            asyncio.create_task(refresh_ips())
     except Exception as error:
         log("Could not start proxy: " + str(error))
         events.put(("toast", "Could not start proxy"))
@@ -641,8 +664,30 @@ def alive_launched():
             launched_commands.pop(process, None)
             launched_executables.pop(process, None)
             launched_modes.pop(process, None)
+            launched_started.pop(process, None)
     launched[:] = [process for process in launched if process.poll() is None] #exited ones can't have their pid reused against us
     return list(launched)
+
+
+def publish_apps():
+    now = time.monotonic()
+    events.put(("apps", [(process, launched_executables.get(process, "Application"), process.pid,
+                          routing_mode_label(launched_modes.get(process, routing_mode)),
+                          int(max(0, now - launched_started.get(process, now))))
+                         for process in alive_launched()]))
+
+
+async def stop_managed_app(process):
+    if app_lock is None or operation_lock is None or operation_lock.locked() or routing_mode_busy or closing_app:
+        events.put(("toast", "WARP is busy"))
+        return
+    async with operation_lock, app_lock:
+        result = await stop_selected(process, alive_launched, kill_tree, cleanup_bridge_routes)
+        publish_apps()
+        if result == "failed":
+            events.put(("toast", "Could not close app; see Diagnostics"))
+        elif result == "stopped":
+            events.put(("toast", "App closed"))
 
 
 async def cleanup_bridge_routes():
@@ -697,6 +742,7 @@ async def close_launched(force=False):
         launched_executables.pop(process, None)
         launched_modes.pop(process, None)
     await cleanup_bridge_routes()
+    publish_apps()
     if failed:
         log("Could not confirm termination of process(es): " + ", ".join(failed) + ". Their ProxyBridge rules were retained.")
         events.put(("toast", "Some apps are still running; see diagnostics"))
@@ -724,6 +770,14 @@ async def stop_proxy(automatic=False, close_apps=True):
     if close_apps:
         await close_launched(force=routing_mode == "bridge")
 
+
+
+async def launch_managed_app(command):
+    if app_lock is None or operation_lock is None or operation_lock.locked() or routing_mode_busy or closing_app:
+        events.put(("toast", "WARP is busy"))
+        return
+    async with operation_lock, app_lock:
+        await launch_app(command)
 
 
 async def launch_app(command):
@@ -774,6 +828,8 @@ async def launch_app(command):
         launched_commands[process] = command.strip()
         launched_executables[process] = executable
         launched_modes[process] = routing_mode
+        launched_started[process] = time.monotonic()
+        publish_apps()
         if routing_mode == "proxy":
             log("Launched child process " + str(process.pid) + " with EWP proxy environment.")
         elif routing_mode == "bridge":
@@ -1332,13 +1388,49 @@ def open_launcher():
     def go(_event=None):
         if not box.get().strip():
             return
-        submit(launch_app(box.get()))
+        submit(launch_managed_app(box.get()))
         win.destroy()
 
     ttk.Button(row, text="Browse\u2026", command=browse).pack(side="left", padx=(8, 0))
     ttk.Button(win, text="Launch  \u2192", style="Accent.TButton", command=go).pack(anchor="e", padx=20)
     box.bind("<Return>", go)
     win.bind("<Escape>", lambda e: win.destroy())
+
+def open_app_manager():
+    app_manager.open()
+
+
+def hide_to_tray():
+    if root.grab_current() is not None:
+        toast("Close the current dialog first")
+        return
+    if not tray.show():
+        toast("System tray unavailable")
+        return
+    for win in (ip_win, diag_win):
+        if win is not None and win.winfo_exists():
+            win.withdraw()
+    app_manager.hide()
+    root.withdraw()
+
+
+def show_from_tray():
+    root.deiconify()
+    root.lift()
+    root.focus_set()
+    tray.close()
+
+
+def poll_tray():
+    for action in tray.poll():
+        if action in ("show", "unavailable"):
+            show_from_tray()
+            if action == "unavailable":
+                toast("System tray unavailable; window restored")
+        elif action == "quit":
+            show_from_tray()
+            close_app()
+
 
 def open_about():
     messagebox.showinfo("About & limits", (
@@ -1487,26 +1579,26 @@ def apply_state():
     if routing_mode == "bridge":
         if warp_mode and connected and mode_is_local_proxy(warp_mode) and running:
             if bridge.connected:
-                text, color = ("ProxyBridge \u2022 executable TCP is intercepted; UDP/DNS may go direct", GREEN)
+                text, color = ("ProxyBridge configured; UDP/DNS may go direct", MUTED)
             else:
                 text, color = ("ProxyBridge \u2022 local proxy ready; service connects when an app launches", MUTED)
         else:
             text, color = ("ProxyBridge \u2022 requires WARP Local proxy and EWP proxy", AMBER)
     elif routing_mode == "full":
         if warp_mode and connected and mode_routes_traffic(warp_mode) is True:
-            text, color = ("Full WARP \u2022 all device traffic uses WARP", GREEN)
+            text, color = ("Full WARP tunnel configured", MUTED)
         else:
             text, color = ("Full WARP \u2022 full-tunnel mode required", AMBER)
     elif warp_mode and connected and mode_is_local_proxy(warp_mode):
         if not proxy.upstream:
             text, color = ("Local proxy mode \u2022 no SOCKS5 upstream", AMBER)
         elif running:
-            text, color = ("Proxy \u2022 selected apps use WARP", GREEN)
+            text, color = ("Proxy configured; apps may ignore it", MUTED)
         else:
             text, color = ("Proxy \u2022 local proxy off", MUTED)
     elif warp_mode and connected and mode_routes_traffic(warp_mode) is True:
-        text, color = (("All apps use WARP \u2022 SOCKS5 may fail", AMBER) if proxy.upstream
-                       else ("All apps use WARP (Firefox too)", AMBER))
+        text, color = (("Full tunnel configured; SOCKS5 may fail", AMBER) if proxy.upstream
+                       else ("Full tunnel configured; routing not verified", AMBER))
     elif warp_mode and connected and mode_routes_traffic(warp_mode) is False:
         text, color = (describe_mode(warp_mode) + " \u2022 traffic not tunnelled", AMBER)
     else:
@@ -1518,7 +1610,16 @@ def apply_state():
                     else "Off" if connected else "Needs WARP connected",
                     fill=GREEN if running else MUTED)
 
+def update_health():
+    configured = bool(routing_mode_ready(routing_mode) and (routing_mode == "full" or proxy.upstream)
+                      and not routing_mode_busy and not warp_command_busy)
+    text, level = describe_health(current_status, configured, current_health_key(), health_probe,
+                                  health_checking, time.monotonic())
+    health_label.config(text=text, fg={"ok": GREEN, "warning": AMBER, "muted": MUTED}[level])
+
+
 def update_ui():
+    global health_probe, health_checking
     global current_status, proxy_port, proxy_since, active_connections, warp_command_busy, warp_mode, routing_mode, tick
     changed = False
     try:
@@ -1536,6 +1637,11 @@ def update_ui():
                 changed = True
             elif kind == "metrics":
                 active_connections = value
+            elif kind == "apps":
+                app_manager.update_active(value)
+                apps_button.config(text=f"My apps ({len(value)} running)")
+            elif kind == "health_probe":
+                health_probe = value
             elif kind == "history":
                 if value:
                     if value in command_history:
@@ -1569,6 +1675,7 @@ def update_ui():
                              "Traffic is only routed through WARP in Traffic and DNS or Traffic only mode.")
                 ip_error_text.set(value)
             elif kind == "ip_busy":
+                health_checking = value
                 set_ip_busy(value)
             elif kind == "update":
                 tag, url = value
@@ -1605,13 +1712,24 @@ def update_ui():
     if changed:
         apply_state()
     tick += 1
+    if tick % 5 == 0:
+        update_health()
+        poll_tray()
     if proxy_port is not None and tick % 5 == 0:
         info2.config(text=f"{active_connections} active  \u2022  {fmt_uptime(time.monotonic() - proxy_since)}")
     root.after(100, update_ui)
 
 def close_app():
+    global closing_app
+    if closing_app:
+        return
+    if routing_mode_busy or (operation_lock is not None and operation_lock.locked()):
+        toast("WARP is busy; try quitting again when finished")
+        return
     if not confirm_close_connections("Quit"):
         return
+
+    closing_app = True
 
     async def cleanup():
         try:
@@ -1633,16 +1751,20 @@ def close_app():
     future = submit(cleanup())
 
     def finish():
+        global closing_app
         if not future.done():
             root.after(100, finish)
             return
         try:
             if future.result() is False:
+                closing_app = False
                 return
         except Exception as error:
             log("EWP could not finish cleanup and will remain open: " + str(error))
             toast("Cleanup failed - see diagnostics")
+            closing_app = False
             return
+        tray.close()
         loop.call_soon_threadsafe(loop.stop)
         root.destroy()
 
@@ -1677,9 +1799,12 @@ if sys.platform == "win32":
     except tk.TclError as error:
         log("Could not set Windows icon: " + str(error))
 root.title("WARP Proxy")
-root.geometry(f"{px(380)}x{px(640)}")
+root.geometry(f"{px(380)}x{px(680)}")
 root.resizable(False, False)
 root.configure(bg=BG)
+tray = Tray(base_dir / "assets" / "icon.ico", "Espress0 WARP Proxy")
+app_manager = AppManager(root, config_path=CONFIG_PATH, launch=lambda command: submit(launch_managed_app(command)),
+                         stop=lambda process: submit(stop_managed_app(process)))
 toast_text = tk.StringVar(value="")
 log_filter = tk.StringVar(value="all")
 ipv4_text = tk.StringVar(value="Not checked")
@@ -1729,7 +1854,8 @@ def show_menu(_event=None):
         return
     running = proxy_port is not None
     warp_ready = warp.path is not None and not routing_mode_busy and not warp_command_busy and current_status not in ("connecting", "disconnecting")
-    items = [("Launch app\u2026", open_launcher, running or (routing_mode == "full" and current_status == "connected")),
+    items = [("My apps", open_app_manager, True),
+              ("Launch app\u2026", open_launcher, running or (routing_mode == "full" and current_status == "connected")),
              ("Routing mode: " + routing_mode_label(routing_mode), open_routing_mode, warp_ready),
              ("Copy proxy URL", copy_url, running),
              ("Port: " + str(port_value) + "\u2026", open_port_dialog, True),
@@ -1738,7 +1864,8 @@ def show_menu(_event=None):
              ("Reconnect apps: " + reconnect_apps_label(), toggle_reconnect_apps, True), None,
              ("WARP IP details", lambda: open_window(ip_win), True), ("Reconnect & check IP", reconnect_toggle, warp_ready),
              ("Diagnostics", open_diagnostics, True), ("Check for updates", lambda: submit(update_check()), True),
-             ("About & limits", open_about, True), None, ("Quit", close_app, True)]
+             ("About & limits", open_about, True), None,
+              ("Hide to system tray", hide_to_tray, sys.platform == "win32"), ("Quit", close_app, True)]
     width, row, sep, pad = px(252), px(34), px(11), px(8)
     height = pad * 2 + sum(sep if item is None else row for item in items)
     win = menu_win = tk.Toplevel(root)
@@ -1842,8 +1969,12 @@ info1 = tk.Label(center, text="", bg=BG, fg=MUTED, font=("Consolas", 10))
 info1.pack()
 info2 = tk.Label(center, text="", bg=BG, fg=FAINT, font=("Consolas", 10))
 info2.pack(pady=(2, 0))
-info3 = tk.Label(center, text="", bg=BG, fg=AMBER, font=("Segoe UI", 9))
+info3 = tk.Label(center, text="", bg=BG, fg=AMBER, wraplength=px(320), font=("Segoe UI", 9))
 info3.pack(pady=(8, 0))
+health_label = tk.Label(center, text="Egress not checked", bg=BG, fg=MUTED, font=("Segoe UI", 10))
+health_label.pack(pady=(12, 0))
+ttk.Button(center, text="Check connection", command=lambda: (open_window(ip_win), refresh_button())).pack(pady=(6, 0))
+tk.Label(center, text="Egress checks do not prove app routing.", bg=BG, fg=MUTED, font=("Segoe UI", 8)).pack(pady=(4, 0))
 
 #toast line
 tk.Label(frame, textvariable=toast_text, bg=BG, fg=GREEN, font=("Segoe UI", 9, "bold"), height=1).pack(pady=(0, 6))
@@ -1861,6 +1992,8 @@ card_sub = card.create_text(px(74), px(50), text="", anchor="w", fill=MUTED, fon
 proxy_switch = Switch(card, 52, 30, CARD, proxy_toggle)
 card.create_window(px(298), px(38), window=proxy_switch)
 card.bind("<Button-1>", lambda e: proxy_toggle())
+apps_button = ttk.Button(frame, text="My apps (0 running)", style="Accent.TButton", command=open_app_manager)
+apps_button.pack(fill="x", pady=(8, 0))
 
 #WARP IP details window: built once so values keep updating while it is hidden
 def open_window(win):

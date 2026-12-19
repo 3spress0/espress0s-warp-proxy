@@ -24,7 +24,9 @@ jobs:
       - name: Build executable
         shell: pwsh
         run: |
-          python -m PyInstaller --clean --noconfirm --onefile --windowed --name "Espress0-WARP-Proxy" --icon "assets\icon.ico" --version-file "assets\version_info.txt" --add-data "assets;assets" --add-data "vendor\azure;vendor\azure" app.py
+          python -m PyInstaller --clean --noconfirm --onefile --windowed --name "Espress0-WARP-Proxy" --icon "assets\icon.ico" --version-file "assets\version_info.txt" --add-data "assets;assets" --add-data "vendor\azure;vendor\azure" --add-data "LICENSE;." app.py
+          Copy-Item LICENSE "dist\LICENSE.txt"
+          Copy-Item "vendor\azure\LICENSE" "dist\Azure-theme-LICENSE.txt"
           $hash = (Get-FileHash "dist\Espress0-WARP-Proxy.exe" -Algorithm SHA256).Hash
           "$hash  Espress0-WARP-Proxy.exe`r`n" | Set-Content -NoNewline -Encoding ascii "dist\Espress0-WARP-Proxy.exe.sha256"
       - name: Publish release
@@ -38,5 +40,5 @@ jobs:
             gh release create $tag --repo $env:GITHUB_REPOSITORY --title "Espress0's WARP Proxy $($tag.TrimStart('v'))" --generate-notes
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
-          gh release upload $tag --repo $env:GITHUB_REPOSITORY "dist\Espress0-WARP-Proxy.exe" "dist\Espress0-WARP-Proxy.exe.sha256" --clobber
+          gh release upload $tag --repo $env:GITHUB_REPOSITORY "dist\Espress0-WARP-Proxy.exe" "dist\Espress0-WARP-Proxy.exe.sha256" "dist\LICENSE.txt" "dist\Azure-theme-LICENSE.txt" --clobber
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

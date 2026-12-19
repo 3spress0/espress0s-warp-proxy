@@ -126,3 +126,11 @@ HTTP/1.0 and HTTP/1.1 absolute-form `http://` requests and CONNECT tunnels are s
 ## Project layout and testing
 
 `warp.py`: CLI discovery, status, and mode switching; `proxybridge.py`: ProxyBridge service protocol and process rules; `ip_diagnostics.py`: interface-bound IP checks and adapter discovery; `connection_monitor.py`: disconnection response; `proxy.py`: asyncio networking; `socks5.py`: optional SOCKS5 upstream client and URL validation; `launcher.py`: child processes and proxy environment; `config.py`: configuration; `app.py`: Tkinter UI; `tests/`: standard-library unit and loopback integration tests. The tests simulate WARP status and use loopback HTTP/CONNECT and SOCKS5 servers; they do not test real WARP, Windows routes, GUI behavior or leak prevention.
+
+## License
+
+Copyright (c) 2026 3spress0.
+
+EWP's original source code is licensed under the [GNU General Public License, version 3 only (GPL-3.0-only)](LICENSE). You may redistribute and modify it under those terms. The software is provided without warranty. The corresponding source and build instructions are available in this repository; for release binaries, use the matching Git tag.
+
+The bundled Azure ttk theme retains its separate [MIT license and copyright notice](vendor/azure/LICENSE). Cloudflare WARP and ProxyBridge are separate projects distributed under their own respective terms.
